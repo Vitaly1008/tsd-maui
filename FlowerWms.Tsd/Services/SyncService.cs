@@ -105,6 +105,7 @@ public class SyncService
                             initial_quantity = box.InitialQuantity > 0 ? box.InitialQuantity : box.CurrentQuantity,
                             current_quantity = box.CurrentQuantity,
                             product_id = box.ProductId,
+							order_id = box.OrderId,
                             product_name = box.ProductName,
                             product_ean13 = box.ProductEan13,
                             location_code = box.LocationCode ?? "UNKNOWN",
@@ -154,6 +155,7 @@ public class SyncService
             // ✅ Сначала синхронизируем справочники
             await SyncProducts();
             await SyncLocations();
+			await SyncCustomersAndOrders();
 
             // ✅ 4.1-4.4 Обрабатываем очередь
             await _syncQueueService.ProcessQueueAsync();
@@ -208,6 +210,7 @@ public class SyncService
 
             await SyncProducts();
             await SyncLocations();
+			await SyncCustomersAndOrders();
 
             await _syncQueueService.ProcessQueueAsync();
 
@@ -328,4 +331,28 @@ public class SyncService
             return false;
         }
     }
+	
+	public async Task SyncCustomersAndOrders()
+	{
+		try
+		{
+			var customers = await _apiService.GetAllCustomers();
+			if (customers != null)
+			{
+				await _dbHelper.SyncCustomers(customers.Select(c => c.ToCache()).ToList());
+			}
+
+			var orders = await _apiService.GetReservedOrders();
+			if (orders != null)
+			{
+				var orderCaches = orders.Select(o => o.ToCache()).ToList();
+				var lineCaches = orders.SelectMany(o => o.Lines.Select(l => l.ToCache())).ToList();
+				await _dbHelper.SyncReservedOrders(orderCaches, lineCaches);
+			}
+		}
+		catch (Exception ex)
+		{
+			Logger.Error($"⚠️ Ошибка синхронизации получателей и заказов: {ex.Message}");
+		}
+	}
 }

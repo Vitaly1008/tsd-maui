@@ -115,3 +115,50 @@ public class ServerLastModifiedTime
     public long LastChanged { get; set; } // Unix timestamp (миллисекунды)
     public long UpdatedAt { get; set; }
 }
+
+// Модель для кэша получателей (контрагентов)
+[Table("customers_cache")]
+public class CustomerCache
+{
+    [PrimaryKey]
+    public string customer_id { get; set; } = string.Empty;
+
+    public string name { get; set; } = string.Empty;
+    public string? inn { get; set; }
+    public string? phone { get; set; }
+    public int is_active { get; set; } = 1;
+    public long updated_at { get; set; }
+}
+
+// Модель для кэша плановых заказов (Reserved)
+[Table("orders_cache")]
+public class OrderCache
+{
+    [PrimaryKey]
+    public string order_id { get; set; } = string.Empty;
+
+    public string number { get; set; } = string.Empty;
+    public int status { get; set; }
+    public string? customer_id { get; set; }
+    public string? customer_name { get; set; }
+    public string? comment { get; set; }
+    public long updated_at { get; set; }
+}
+
+// Модель для кэша строк планового заказа
+[Table("order_lines_cache")]
+public class OrderLineCache
+{
+    [PrimaryKey]
+    public string line_id { get; set; } = string.Empty;
+
+    [Indexed]
+    public string order_id { get; set; } = string.Empty;
+
+    public string product_id { get; set; } = string.Empty;
+    public string product_name { get; set; } = string.Empty;
+    public string ean13 { get; set; } = string.Empty;
+    public string grade { get; set; } = string.Empty;
+    public int planned_quantity { get; set; }
+    public int reserved_quantity { get; set; }
+}

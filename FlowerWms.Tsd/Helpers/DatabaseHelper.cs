@@ -53,6 +53,9 @@ public class DatabaseHelper
             await _database.CreateTableAsync<BoxCache>();
             await _database.CreateTableAsync<LocationCache>();
             await _database.CreateTableAsync<ProductCache>();
+            await _database.CreateTableAsync<CustomerCache>();
+            await _database.CreateTableAsync<OrderCache>();
+            await _database.CreateTableAsync<OrderLineCache>();
 
             await _database.ExecuteAsync(
                 "CREATE INDEX IF NOT EXISTS idx_transactions_synced ON offline_transactions(is_synced, created_at)"
@@ -398,6 +401,7 @@ public class DatabaseHelper
                             product_name = ?,
                             product_ean13 = ?,
                             location_code = ?,
+                            order_id = ?,
                             status = ?,
                             updated_at = ?
                         WHERE barcode = ?",
@@ -410,9 +414,11 @@ public class DatabaseHelper
                         box.product_name,
                         box.product_ean13,
                         box.location_code ?? "UNKNOWN",
+                        box.order_id,
                         (int)box.status,
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                         box.barcode
+
                     );
                 }
                 else
@@ -443,31 +449,33 @@ public class DatabaseHelper
             {
                 // ✅ ОБНОВЛЯЕМ ТОЛЬКО ПОЛЯ С СЕРВЕРА
                 await db.ExecuteAsync(
-                    @"UPDATE boxes_cache SET 
-                        box_id = ?,
-                        box_number = ?,
-                        grade = ?,
-                        initial_quantity = ?,
-                        current_quantity = ?,
-                        product_id = ?,
-                        product_name = ?,
-                        product_ean13 = ?,
-                        location_code = ?,
-                        status = ?,
-                        updated_at = ?
-                    WHERE barcode = ?",
-                    box.box_id,
-                    box.box_number,
-                    box.grade,
-                    box.initial_quantity,
-                    box.current_quantity,
-                    box.product_id,
-                    box.product_name,
-                    box.product_ean13,
-                    box.location_code ?? "UNKNOWN",
-                    (int)box.status,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    box.barcode
+                        @"UPDATE boxes_cache SET 
+                            box_id = ?,
+                            box_number = ?,
+                            grade = ?,
+                            initial_quantity = ?,
+                            current_quantity = ?,
+                            product_id = ?,
+                            product_name = ?,
+                            product_ean13 = ?,
+                            location_code = ?,
+                            order_id = ?,
+                            status = ?,
+                            updated_at = ?
+                        WHERE barcode = ?",
+                        box.box_id,
+                        box.box_number,
+                        box.grade,
+                        box.initial_quantity,
+                        box.current_quantity,
+                        box.product_id,
+                        box.product_name,
+                        box.product_ean13,
+                        box.location_code ?? "UNKNOWN",
+                        box.order_id,
+                        (int)box.status,
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        box.barcode
                 );
                 
                 System.Diagnostics.Debug.WriteLine($"✅ Обновлена коробка: {box.barcode}");
@@ -1148,6 +1156,103 @@ public class DatabaseHelper
             Logger.Error($"❌ Ошибка массового обновления локации: {ex.Message}");
         }
     }
+	
+	// ============================================================
+    // МЕТОДЫ ДЛЯ РАБОТЫ С ПОЛУЧАТЕЛЯМИ И ЗАКАЗАМИ (КЭШ)
+    // ============================================================
+
+    public async Task SyncCustomers(List<CustomerCache> customers)
+    {
+        try
+        {
+            var db = await GetDatabaseAsync();
+            await db.ExecuteAsync("DELETE FROM customers_cache");
+            if (customers.Count > 0)
+                await db.InsertAllAsync(customers);
+            Logger.Info($"✅ Синхронизировано получателей в SQLite: {customers.Count}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка синхронизации получателей: {ex.Message}");
+        }
+    }
+
+    public async Task<List<CustomerCache>> GetActiveCustomers()
+    {
+        try
+        {
+            var db = await GetDatabaseAsync();
+            return await db.Table<CustomerCache>()
+                .Where(c => c.is_active == 1)
+                .OrderBy(c => c.name)
+                .ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка чтения получателей: {ex.Message}");
+            return new List<CustomerCache>();
+        }
+    }
+
+    public async Task SyncReservedOrders(List<OrderCache> orders, List<OrderLineCache> lines)
+    {
+        try
+        {
+            var db = await GetDatabaseAsync();
+            await db.ExecuteAsync("DELETE FROM order_lines_cache");
+            await db.ExecuteAsync("DELETE FROM orders_cache");
+
+            if (orders.Count > 0)
+                await db.InsertAllAsync(orders);
+            if (lines.Count > 0)
+                await db.InsertAllAsync(lines);
+
+            Logger.Info($"✅ Синхронизировано заказов Reserved: {orders.Count}, строк: {lines.Count}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка синхронизации заказов: {ex.Message}");
+        }
+    }
+
+    public async Task<List<Order>> GetReservedOrdersWithLines()
+    {
+        try
+        {
+            var db = await GetDatabaseAsync();
+            var orders = await db.Table<OrderCache>()
+                .OrderBy(o => o.number)
+                .ToListAsync();
+            var allLines = await db.Table<OrderLineCache>().ToListAsync();
+
+            return orders.Select(o =>
+            {
+                var orderLines = allLines.Where(l => l.order_id == o.order_id).ToList();
+                return Order.FromCache(o, orderLines);
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка чтения заказов из кэша: {ex.Message}");
+            return new List<Order>();
+        }
+    }
+
+    public async Task DeleteOrderFromCache(string orderId)
+    {
+        try
+        {
+            var db = await GetDatabaseAsync();
+            await db.ExecuteAsync("DELETE FROM order_lines_cache WHERE order_id = ?", orderId);
+            await db.ExecuteAsync("DELETE FROM orders_cache WHERE order_id = ?", orderId);
+            Logger.Info($"🗑️ Заказ {orderId} удалён из локального кэша");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка удаления заказа из кэша: {ex.Message}");
+        }
+    }
+
 
     // Вспомогательный класс для PRAGMA table_info
     public class TableInfo

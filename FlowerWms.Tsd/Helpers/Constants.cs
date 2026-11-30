@@ -126,5 +126,9 @@ public static class Constants
         public const string DeleteDraftBox = "/api/barcodes/draft-box";
         public const string CheckBoxNumber = "/api/barcodes/check-box-number";
         public const string DraftBoxes = "/api/barcodes/draft-boxes";
+		public const string Customers = "/api/customers";
+        public const string Orders = "/api/orders";
+        public const string TsdQuickShip = "/api/orders/tsd-quick-ship";
+
     }
 }

@@ -100,8 +100,8 @@ public class SyncQueueService : IDisposable
                 return;
             }
 
-            // ✅ TC-021: сначала ВСЕ приёмки, потом ВСЕ отгрузки.
-            // Внутри каждой группы — по created_at ASC.
+            // ✅ TC-021: сначала ВСЕ приёмки, потом ВСЕ отгрузки (коробочные).
+            // Заказные отгрузки (OrderShipment / QuickOrderShipment) обрабатываем отдельно ниже.
             var receiving = operations
                 .Where(o => o.operation_type == "Receiving")
                 .OrderBy(o => o.created_at)
@@ -112,13 +112,18 @@ public class SyncQueueService : IDisposable
                 .OrderBy(o => o.created_at)
                 .ToList();
 
+            var orderShipments = operations
+                .Where(o => o.operation_type == "OrderShipment" || o.operation_type == "QuickOrderShipment")
+                .OrderBy(o => o.created_at)
+                .ToList();
+
             var ordered = receiving.Concat(shipping).ToList();
 
-            Logger.Info($"📋 Порядок отправки: Receiving={receiving.Count}, Shipping={shipping.Count}");
+            Logger.Info($"📋 Порядок отправки: Receiving={receiving.Count}, Shipping={shipping.Count}, Orders={orderShipments.Count}");
             foreach (var o in ordered)
                 Logger.Info($"   → {o.transaction_id}: {o.operation_type}, created_at={o.created_at}");
 
-            // ✅ 1. Собираем ВСЕ транзакции в один запрос
+            // ✅ 1. Собираем ВСЕ коробочные транзакции в один запрос
             var request = new SyncBoxesRequest();
             foreach (var op in ordered)
             {
@@ -137,9 +142,6 @@ public class SyncQueueService : IDisposable
                 }
 
                 // ✅ Локация берётся из boxes_cache — единственного источника правды.
-                //    Это гарантирует, что смена локации в середине сессии
-                //    (когда ProcessLocationScan обновил boxes_cache) уйдёт на сервер.
-                //    Если коробки нет в кэше — fallback на payload, потом UNKNOWN.
                 var boxCache = await _dbHelper.GetBoxByBarcode(op.barcode);
                 var locationCode = boxCache?.location_code
                                 ?? ExtractString(payload, "locationCode")
@@ -157,58 +159,60 @@ public class SyncQueueService : IDisposable
                 });
             }
 
-            if (!request.Transactions.Any())
+            if (!request.Transactions.Any() && !orderShipments.Any())
             {
                 Logger.Warning("⚠️ Все транзакции отброшены из-за невалидного payload");
                 return;
             }
 
-            // ✅ 2. Один запрос на сервер
-            var response = await _apiService.SyncBoxes(request);
-
-            if (response == null)
+            // ✅ 2. Отправляем коробочные транзакции (если есть)
+            if (request.Transactions.Any())
             {
-                // ✅ Сценарий 1 и 2: связь упала / сервер лежит.
-                //    Транзакции НЕ трогаем. Бросаем исключение,
-                //    чтобы UI показал оператору понятное сообщение.
-                Logger.Error("❌ SyncBoxes вернул null — транзакции остаются в очереди");
-                throw new InvalidOperationException(
-                    "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже."
-                );
-            }
+                var response = await _apiService.SyncBoxes(request);
 
-            Logger.Info($"📊 Ответ сервера: total={response.TotalProcessed}, success={response.SuccessCount}, fail={response.FailCount}, problemBoxes={response.ProblemBoxesCreated.Count}");
-
-            // ✅ 3. Обрабатываем ответ построчно
-            int deleted = 0, skipped = 0;
-
-            foreach (var txResult in response.ProcessedTransactions)
-            {
-                if (txResult.Success)
+                if (response == null)
                 {
-                    await _offlineService.DeleteTransaction(txResult.TransactionId);
-                    deleted++;
-                    continue;
+                    // ✅ Сценарий 1 и 2: связь упала / сервер лежит.
+                    Logger.Error("❌ SyncBoxes вернул null — транзакции остаются в очереди");
+                    throw new InvalidOperationException(
+                        "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже."
+                    );
                 }
 
-                if (txResult.ProblemBoxCreated)
+                Logger.Info($"📊 Ответ сервера: total={response.TotalProcessed}, success={response.SuccessCount}, fail={response.FailCount}, problemBoxes={response.ProblemBoxesCreated.Count}");
+
+                // ✅ 3. Обрабатываем ответ построчно
+                int deleted = 0, skipped = 0;
+
+                foreach (var txResult in response.ProcessedTransactions)
                 {
-                    // ✅ Сценарий 3 (terminal): сервер сам создал ProblemBox.
-                    //    Локальную транзакцию удаляем — она не станет валидной от повторов.
-                    Logger.Warning($"⚠️ ProblemBox создан сервером для {txResult.TransactionId}: {txResult.Error}");
-                    await _offlineService.DeleteTransaction(txResult.TransactionId);
-                    deleted++;
-                    continue;
+                    if (txResult.Success)
+                    {
+                        await _offlineService.DeleteTransaction(txResult.TransactionId);
+                        deleted++;
+                        continue;
+                    }
+
+                    if (txResult.ProblemBoxCreated)
+                    {
+                        Logger.Warning($"⚠️ ProblemBox создан сервером для {txResult.TransactionId}: {txResult.Error}");
+                        await _offlineService.DeleteTransaction(txResult.TransactionId);
+                        deleted++;
+                        continue;
+                    }
+
+                    Logger.Warning($"⚠️ Транзакция {txResult.TransactionId} не обработана: {txResult.Error}");
+                    skipped++;
                 }
 
-                // ✅ Сценарий 3 (transient, но сервер жив):
-                //    сервер ответил, но не создал ProblemBox.
-                //    Транзакцию НЕ трогаем — оператор повторит синхронизацию вручную.
-                Logger.Warning($"⚠️ Транзакция {txResult.TransactionId} не обработана: {txResult.Error}");
-                skipped++;
+                Logger.Info($"📊 Итог синхронизации коробок: удалено={deleted}, пропущено={skipped}");
             }
 
-            Logger.Info($"📊 Итог синхронизации: удалено={deleted}, пропущено={skipped}");
+            // ✅ 4. Отправляем офлайн-отгрузки заказов (плановые и «с колес»)
+            if (orderShipments.Any())
+            {
+                await ProcessOrderShipmentsAsync(orderShipments);
+            }
 
             var pending = await _offlineService.GetPendingCount();
             Logger.Info($"📊 Осталось в очереди: {pending}");
@@ -219,6 +223,88 @@ public class SyncQueueService : IDisposable
             Interlocked.Exchange(ref _isProcessingFlag, 0);
             SyncStatusChanged?.Invoke(this, false);
             Logger.Info($"🏁 КОНЕЦ ProcessQueueAsync");
+        }
+    }
+
+    private async Task ProcessOrderShipmentsAsync(List<OfflineTransaction> orderTransactions)
+    {
+        foreach (var tx in orderTransactions)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(tx.payload);
+                var root = doc.RootElement;
+
+                var barcodes = new List<string>();
+                if (root.TryGetProperty("scannedBarcodes", out var bcArr) && bcArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in bcArr.EnumerateArray())
+                    {
+                        var val = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(val))
+                            barcodes.Add(val);
+                    }
+                }
+
+                if (tx.operation_type == "OrderShipment")
+                {
+                    var orderId = root.TryGetProperty("orderId", out var oid) ? oid.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(orderId))
+                    {
+                        Logger.Warning($"⚠️ OrderShipment {tx.transaction_id}: пустой orderId");
+                        continue;
+                    }
+
+                    var (success, isNetErr, err) = await _apiService.ShipOrderAsync(orderId, barcodes);
+                    if (success)
+                    {
+                        await _offlineService.DeleteTransaction(tx.transaction_id);
+                        Logger.Info($"✅ Синхронизирована отгрузка заказа {orderId}");
+                    }
+                    else if (isNetErr)
+                    {
+                        throw new InvalidOperationException(
+                            "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже.");
+                    }
+                    else
+                    {
+                        Logger.Warning($"⚠️ Ошибка синхронизации заказа {orderId}: {err}");
+                    }
+                }
+                else if (tx.operation_type == "QuickOrderShipment")
+                {
+                    var customerId = root.TryGetProperty("customerId", out var cid) && cid.ValueKind == JsonValueKind.String
+                        ? cid.GetString()
+                        : null;
+                    var comment = root.TryGetProperty("comment", out var cmt) && cmt.ValueKind == JsonValueKind.String
+                        ? cmt.GetString()
+                        : null;
+
+                    var (success, isNetErr, orderNum, err) = await _apiService.QuickTsdShipAsync(customerId, comment, barcodes);
+                    if (success)
+                    {
+                        await _offlineService.DeleteTransaction(tx.transaction_id);
+                        Logger.Info($"✅ Синхронизирована быстрая отгрузка, создан заказ {orderNum}");
+                    }
+                    else if (isNetErr)
+                    {
+                        throw new InvalidOperationException(
+                            "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже.");
+                    }
+                    else
+                    {
+                        Logger.Warning($"⚠️ Ошибка синхронизации быстрой отгрузки: {err}");
+                    }
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"❌ Ошибка обработки заказной транзакции {tx.transaction_id}: {ex.Message}");
+            }
         }
     }
 
@@ -347,6 +433,27 @@ public class SyncQueueService : IDisposable
         var transaction = await _offlineService.GetTransactionById(transactionId);
         if (transaction == null || transaction.is_synced == 1)
             return false;
+
+        // ✅ Если это заказная отгрузка (плановая или «с колес»)
+        if (transaction.operation_type == "OrderShipment" || transaction.operation_type == "QuickOrderShipment")
+        {
+            try
+            {
+                await ProcessOrderShipmentsAsync(new List<OfflineTransaction> { transaction });
+                var stillExists = await _offlineService.GetTransactionById(transactionId);
+                if (stillExists == null)
+                {
+                    var pendingCount = await _offlineService.GetPendingCount();
+                    PendingCountChanged?.Invoke(this, pendingCount);
+                    return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         Dictionary<string, object> payload;
         try

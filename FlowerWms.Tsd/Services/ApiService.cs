@@ -1207,6 +1207,176 @@ public class ApiService
         }
     }
 
+    // ============================================================
+    // МЕТОДЫ ДЛЯ ПОЛУЧАТЕЛЕЙ И ЗАКАЗОВ (РАЗДЕЛ 2.4 ТЗ)
+    // ============================================================
+
+    public async Task<List<Customer>> GetAllCustomers()
+    {
+        Logger.Info("📤 GetAllCustomers");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Customers}");
+            if (!response.IsSuccessStatusCode)
+            {
+                Logger.Warning($"⚠️ GetAllCustomers вернул {(int)response.StatusCode}");
+                return new List<Customer>();
+            }
+
+            var content = await response.Content.ReadAsStringAsync();
+            var dtos = JsonSerializer.Deserialize<List<CustomerApiDto>>(content, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            }) ?? new List<CustomerApiDto>();
+
+            return dtos.Select(d => new Customer
+            {
+                Id = d.Id.ToString(),
+                Name = d.Name,
+                Inn = d.Inn,
+                Phone = d.Phone,
+                IsActive = d.IsActive
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetAllCustomers ошибка: {ex.Message}");
+            return new List<Customer>();
+        }
+    }
+
+    public async Task<List<Order>> GetReservedOrders()
+    {
+        Logger.Info("📤 GetReservedOrders");
+        try
+        {
+            var client = await GetHttpClient();
+            // Status = 1 (Reserved)
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Orders}?status=1");
+            if (!response.IsSuccessStatusCode)
+            {
+                Logger.Warning($"⚠️ GetReservedOrders вернул {(int)response.StatusCode}");
+                return new List<Order>();
+            }
+
+            var content = await response.Content.ReadAsStringAsync();
+            var dtos = JsonSerializer.Deserialize<List<OrderApiDto>>(content, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            }) ?? new List<OrderApiDto>();
+
+            return dtos.Select(d => new Order
+            {
+                Id = d.Id.ToString(),
+                Number = d.Number,
+                Status = (OrderStatus)d.Status,
+                CustomerId = d.CustomerId?.ToString(),
+                CustomerName = d.CustomerName,
+                Comment = d.Comment,
+                Lines = d.Lines.Select(l => new OrderLine
+                {
+                    Id = l.Id.ToString(),
+                    OrderId = d.Id.ToString(),
+                    ProductId = l.ProductId.ToString(),
+                    ProductName = l.ProductName,
+                    Ean13 = l.Ean13,
+                    Grade = l.Grade,
+                    PlannedQuantity = l.Quantity,
+                    ReservedQuantity = l.ReservedQuantity
+                }).ToList(),
+                Boxes = d.Boxes
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetReservedOrders ошибка: {ex.Message}");
+            return new List<Order>();
+        }
+    }
+
+    /// <summary>
+    /// Завершение отгрузки по плановому заказу: POST /api/orders/{id}/ship
+    /// Возвращает: (Success, IsNetworkError, ErrorMessage)
+    /// </summary>
+    public async Task<(bool Success, bool IsNetworkError, string? ErrorMessage)> ShipOrderAsync(
+        string orderId,
+        List<string> scannedBarcodes)
+    {
+        Logger.Info($"📤 ShipOrderAsync: orderId={orderId}, boxes={scannedBarcodes.Count}");
+        try
+        {
+            var client = await GetHttpClient();
+            var json = JsonSerializer.Serialize(new { scannedBarcodes });
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Orders}/{orderId}/ship",
+                content);
+
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 ShipOrderAsync status: {(int)response.StatusCode}, body: {responseBody}");
+
+            if (response.IsSuccessStatusCode)
+                return (true, false, null);
+
+            return (false, false, $"HTTP {(int)response.StatusCode}: {responseBody}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ShipOrderAsync сетевая ошибка: {ex.Message}");
+            return (false, true, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Быстрая отгрузка «с колес» без заказа: POST /api/orders/tsd-quick-ship
+    /// Возвращает: (Success, IsNetworkError, CreatedOrderNumber, ErrorMessage)
+    /// </summary>
+    public async Task<(bool Success, bool IsNetworkError, string? OrderNumber, string? ErrorMessage)> QuickTsdShipAsync(
+        string? customerId,
+        string? comment,
+        List<string> scannedBarcodes)
+    {
+        Logger.Info($"📤 QuickTsdShipAsync: customerId={customerId}, boxes={scannedBarcodes.Count}");
+        try
+        {
+            var client = await GetHttpClient();
+            Guid? parsedCustomerId = Guid.TryParse(customerId, out var g) ? g : null;
+
+            var json = JsonSerializer.Serialize(new
+            {
+                customerId = parsedCustomerId,
+                comment = comment,
+                scannedBarcodes = scannedBarcodes
+            });
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.TsdQuickShip}",
+                content);
+
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 QuickTsdShipAsync status: {(int)response.StatusCode}, body: {responseBody}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                var dto = JsonSerializer.Deserialize<OrderApiDto>(responseBody, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+                return (true, false, dto?.Number, null);
+            }
+
+            return (false, false, null, $"HTTP {(int)response.StatusCode}: {responseBody}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ QuickTsdShipAsync сетевая ошибка: {ex.Message}");
+            return (false, true, null, ex.Message);
+        }
+    }
+
     // Best effort: сообщаем серверу, что клиент выходит (если сети нет — молча игнорируем)
     public async Task Logout()
     {

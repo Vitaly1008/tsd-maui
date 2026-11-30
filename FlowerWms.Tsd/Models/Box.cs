@@ -304,6 +304,7 @@ public class Box
             product_name = ProductName,
             product_ean13 = ProductEan13,
             location_code = LocationCode ?? "UNKNOWN",
+            order_id = OrderId,
             status = Status,
             created_at = CreatedAt,
             updated_at = UpdatedAt
@@ -324,6 +325,7 @@ public class Box
             ProductName = cache.product_name,
             ProductEan13 = cache.product_ean13,
             LocationCode = cache.location_code,
+            OrderId = cache.order_id,
             Status = cache.status,
             CreatedAt = cache.created_at,
             UpdatedAt = cache.updated_at,
