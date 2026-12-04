@@ -6,10 +6,10 @@ namespace FlowerWms.Tsd.Models;
 
 public enum OrderStatus
 {
-    Draft = 0,
-    Reserved = 1,
-    Shipped = 2,
-    Cancelled = 3
+    Draft = 1,
+    Reserved = 2,
+    Shipped = 3,
+    Cancelled = 4
 }
 
 public class Order
@@ -39,7 +39,10 @@ public class Order
         updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
     };
 
-    public static Order FromCache(OrderCache cache, List<OrderLineCache> lineCaches) => new()
+    public static Order FromCache(
+        OrderCache cache,
+        List<OrderLineCache> lineCaches,
+        List<OrderBoxCache>? boxCaches = null) => new()
     {
         Id = cache.order_id,
         Number = cache.number,
@@ -47,7 +50,8 @@ public class Order
         CustomerId = cache.customer_id,
         CustomerName = cache.customer_name,
         Comment = cache.comment,
-        Lines = lineCaches.Select(OrderLine.FromCache).ToList()
+        Lines = lineCaches.Select(OrderLine.FromCache).ToList(),
+        Boxes = boxCaches?.Select(OrderBoxDto.FromCache).ToList() ?? new()
     };
 }
 
@@ -152,14 +156,56 @@ public class OrderLineApiDto
     public int ShippedQuantity { get; set; }
 }
 
-public class OrderBoxDto
+public partial class OrderBoxDto : ObservableObject
 {
     public Guid Id { get; set; }
     public string Barcode { get; set; } = string.Empty;
     public int BoxNumber { get; set; }
     public string ProductName { get; set; } = string.Empty;
+
+    [JsonConverter(typeof(GradeJsonConverter))]
+    public string Grade { get; set; } = "Premium";
+
     public int Quantity { get; set; }
+    public int ReservedQuantity { get; set; }
     public string LocationCode { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    private bool _isScanned;
+
+    public int EffectiveQuantity =>
+        (ReservedQuantity > 0 && ReservedQuantity < Quantity) ? ReservedQuantity : Quantity;
+
+    public bool IsPartialReserve => ReservedQuantity > 0 && ReservedQuantity < Quantity;
+
+    public string QuantityDisplay => IsPartialReserve
+        ? $"Взять {ReservedQuantity} из {Quantity} шт. (частично)"
+        : $"{Quantity} шт.";
+
+    public OrderBoxCache ToCache(string orderId) => new()
+    {
+        box_id = Id.ToString(),
+        order_id = orderId,
+        barcode = Barcode,
+        box_number = BoxNumber,
+        product_name = ProductName,
+        grade = Grade,
+        quantity = Quantity,
+        reserved_quantity = ReservedQuantity > 0 ? ReservedQuantity : Quantity,
+        location_code = LocationCode
+    };
+
+    public static OrderBoxDto FromCache(OrderBoxCache cache) => new()
+    {
+        Id = Guid.TryParse(cache.box_id, out var g) ? g : Guid.Empty,
+        Barcode = cache.barcode,
+        BoxNumber = cache.box_number,
+        ProductName = cache.product_name,
+        Grade = cache.grade,
+        Quantity = cache.quantity,
+        ReservedQuantity = cache.reserved_quantity > 0 ? cache.reserved_quantity : cache.quantity,
+        LocationCode = cache.location_code
+    };
 }
 
 public class GradeJsonConverter : JsonConverter<string>

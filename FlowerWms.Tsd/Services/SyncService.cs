@@ -1,4 +1,4 @@
-using FlowerWms.Tsd.Helpers;
+﻿using FlowerWms.Tsd.Helpers;
 using FlowerWms.Tsd.Models;
 
 namespace FlowerWms.Tsd.Services;
@@ -41,6 +41,9 @@ public class SyncService
     {
         try
         {
+            // Всегда проверяем и обновляем актуальные заказы (Reserved) и получателей с сервера
+            await SyncCustomersAndOrders();
+
             // 4.5.1. Получить LastChanged с сервера
             var serverLastChanged = await _apiService.GetServerLastChanged();
             long serverTimestamp = SafeGetTimestamp(serverLastChanged);
@@ -56,8 +59,6 @@ public class SyncService
                 Logger.Info($"Обновление локального кэша с сервера...");
 
                 // ✅ БАГ #5: сначала получаем коробки, ПОТОМ читаем pending-транзакции.
-                //   Это сужает окно гонки (пользователь может создать транзакцию
-                //   в момент между чтением и удалением).
                 var boxes = await _apiService.GetAllBoxesForSync();
                 Logger.Info($"1. количество коробок на сервере {boxes.Count}");
 
@@ -71,7 +72,6 @@ public class SyncService
                     {
                         localChangedBarcodes.Add(tx.barcode);
                     }
-                    // TODO: когда будет реализовано перемещение — добавить учёт "Move"
                 }
 
                 Logger.Info($"📋 Коробок с локальными изменениями: {localChangedBarcodes.Count}");
@@ -105,7 +105,7 @@ public class SyncService
                             initial_quantity = box.InitialQuantity > 0 ? box.InitialQuantity : box.CurrentQuantity,
                             current_quantity = box.CurrentQuantity,
                             product_id = box.ProductId,
-							order_id = box.OrderId,
+                            order_id = box.OrderId,
                             product_name = box.ProductName,
                             product_ean13 = box.ProductEan13,
                             location_code = box.LocationCode ?? "UNKNOWN",
@@ -127,13 +127,10 @@ public class SyncService
             }
             else
             {
-                Logger.Info("Локальный кэш актуален");
+                Logger.Info("Локальный кэш коробок актуален");
             }
 
             // ✅ 4.4.4. Зачистка архивных коробок (ВСЕГДА, независимо от LastChanged).
-            // Локальная БД должна хранить ТОЛЬКО Draft/Active/Reserved.
-            // Это гарантирует, что накопленный мусор от старых версий будет убран
-            // даже если сервер не менялся.
             await _dbHelper.DeleteArchivedBoxes();
         }
         catch (Exception ex)
@@ -152,15 +149,14 @@ public class SyncService
         {
             SetStatus(SyncStatus.Syncing);
 
-            // ✅ Сначала синхронизируем справочники
+            // ✅ Сначала синхронизируем базовые справочники
             await SyncProducts();
             await SyncLocations();
-			await SyncCustomersAndOrders();
 
-            // ✅ 4.1-4.4 Обрабатываем очередь
+            // ✅ 4.1-4.4 Обрабатываем очередь (отправляем приёмки и отгрузки на сервер)
             await _syncQueueService.ProcessQueueAsync();
 
-            // ✅ 4.5 Обновляем локальную БД (БАГ #16: не роняем всю синхронизацию)
+            // ✅ 4.5 Обновляем локальную БД (включая актуальные заказы Reserved и получателей с сервера)
             try
             {
                 await RefreshLocalCacheFromServer();
@@ -210,7 +206,6 @@ public class SyncService
 
             await SyncProducts();
             await SyncLocations();
-			await SyncCustomersAndOrders();
 
             await _syncQueueService.ProcessQueueAsync();
 
@@ -238,12 +233,10 @@ public class SyncService
     // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
     // ============================================================
 
-    // ✅ БАГ #19: убран DateTime.MaxValue.AddDays(-1), используем константу
     private long SafeGetTimestamp(DateTime dateTime)
     {
         try
         {
-            // Максимальный валидный timestamp для Unix (9999-12-31)
             const long MaxUnixMs = 253402300799999;
 
             if (dateTime <= DateTime.MinValue || dateTime.Year >= 9999)
@@ -331,28 +324,30 @@ public class SyncService
             return false;
         }
     }
-	
-	public async Task SyncCustomersAndOrders()
-	{
-		try
-		{
-			var customers = await _apiService.GetAllCustomers();
-			if (customers != null)
-			{
-				await _dbHelper.SyncCustomers(customers.Select(c => c.ToCache()).ToList());
-			}
 
-			var orders = await _apiService.GetReservedOrders();
-			if (orders != null)
-			{
-				var orderCaches = orders.Select(o => o.ToCache()).ToList();
-				var lineCaches = orders.SelectMany(o => o.Lines.Select(l => l.ToCache())).ToList();
-				await _dbHelper.SyncReservedOrders(orderCaches, lineCaches);
-			}
-		}
-		catch (Exception ex)
-		{
-			Logger.Error($"⚠️ Ошибка синхронизации получателей и заказов: {ex.Message}");
-		}
-	}
+    public async Task SyncCustomersAndOrders()
+    {
+        try
+        {
+            var customers = await _apiService.GetAllCustomers();
+            if (customers != null)
+            {
+                await _dbHelper.SyncCustomers(customers.Select(c => c.ToCache()).ToList());
+            }
+
+            var orders = await _apiService.GetReservedOrders();
+            if (orders != null)
+            {
+                var orderCaches = orders.Select(o => o.ToCache()).ToList();
+                var lineCaches = orders.SelectMany(o => o.Lines.Select(l => l.ToCache())).ToList();
+                var boxCaches = orders.SelectMany(o => o.Boxes.Select(b => b.ToCache(o.Id))).ToList();
+                await _dbHelper.SyncReservedOrders(orderCaches, lineCaches, boxCaches);
+                Logger.Info($"Синхронизировано активных заказов с сервера: {orderCaches.Count}, коробок: {boxCaches.Count}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"⚠️ Ошибка синхронизации получателей и заказов: {ex.Message}");
+        }
+    }
 }

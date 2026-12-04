@@ -1,22 +1,23 @@
 using FlowerWms.Tsd.Services;
 using FlowerWms.Tsd.ViewModels;
+using Microsoft.Maui.Controls;
 
 namespace FlowerWms.Tsd.Views;
 
-// Страница отгрузки коробок (Раздел 2.4 ТЗ: плановые заказы и быстрая отгрузка «с колес»)
+// Страница отгрузки коробок
 public partial class ShippingPage : BasePage
 {
-    private readonly ShippingViewModel _viewModel;
+    private ShippingViewModel _viewModel;
     private readonly IBarcodeService _barcodeService;
 
     public ShippingPage(IBarcodeService barcodeService, ShippingViewModel viewModel)
     {
         InitializeComponent();
-
+        
         _barcodeService = barcodeService;
         _viewModel = viewModel;
         BindingContext = _viewModel;
-
+        
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
     }
@@ -26,7 +27,7 @@ public partial class ShippingPage : BasePage
         try
         {
             await _viewModel.Initialize(_barcodeService);
-
+            
             _viewModel.OperationCompleted += OnOperationCompleted;
             _viewModel.OperationCancelled += OnOperationCancelled;
         }
@@ -74,6 +75,32 @@ public partial class ShippingPage : BasePage
     {
         base.OnDisappearing();
         StopScannerAndDispose();
+    }
+
+    // Обработчик ввода количества по нажатию Enter (для частичной отгрузки)
+    private void OnQuantityEntryCompleted(object sender, EventArgs e)
+    {
+        if (sender is Entry entry && _viewModel != null)
+        {
+            if (_viewModel.MaxQuantity <= 0)
+            {
+                _viewModel.ShipQuantityDisplay = _viewModel.ShipQuantity.ToString();
+                entry.Unfocus();
+                return;
+            }
+
+            if (int.TryParse(entry.Text, out int value))
+            {
+                _viewModel.ShipQuantity = Math.Clamp(value, 1, _viewModel.MaxQuantity);
+                _viewModel.ShipQuantityDisplay = _viewModel.ShipQuantity.ToString();
+            }
+            else
+            {
+                _viewModel.ShipQuantityDisplay = _viewModel.ShipQuantity.ToString();
+            }
+
+            entry.Unfocus();
+        }
     }
 
     protected override bool OnBackButtonPressed()

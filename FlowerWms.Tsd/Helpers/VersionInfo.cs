@@ -5,7 +5,7 @@ namespace FlowerWms.Tsd.Helpers;
 public static class VersionInfo
 {
     /// Версия приложения в формате Major.Minor.Build.Revision
-    public const string Version = "1.1.3.6";
+    public const string Version = "1.2.3.7";
     
     // Дата сборки (обновляется автоматически или вручную)
     // Формат: yyyy-MM-dd HH:mm:ss

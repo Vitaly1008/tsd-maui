@@ -8,50 +8,33 @@ using FlowerWms.Tsd.Services;
 namespace FlowerWms.Tsd.ViewModels;
 
 /// <summary>
-/// ViewModel для страницы отгрузки (Раздел 2.4 ТЗ):
-/// Режим 1 — Отгрузка по плановому заказу (Reserved)
-/// Режим 2 — Быстрая отгрузка («Заказ с колес»)
+/// ViewModel для страницы отгрузки коробок:
+/// - По умолчанию: Обычная отгрузка (без заказа) — полная/частичная по алгоритму п.3 + выбор получателя
+/// - По заказу: Отгрузка по плановому заказу (Reserved) с контролем План/Факт
 /// </summary>
 public partial class ShippingViewModel : BaseOperationViewModel
 {
-    // ===== ПЕРЕКЛЮЧЕНИЕ РЕЖИМОВ ОТГРУЗКИ =====
+    private Box? _currentSelectedBox;
+
+    // ===== РЕЖИМ: ОБЫЧНАЯ ОТГРУЗКА (ПО УМОЛЧАНИЮ) / ПО ЗАКАЗУ =====
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsQuickOrderMode))]
-    [NotifyPropertyChangedFor(nameof(ConfirmButtonText))]
+    [NotifyPropertyChangedFor(nameof(IsRegularMode))]
     [NotifyPropertyChangedFor(nameof(CanSelectOrder))]
     [NotifyPropertyChangedFor(nameof(ShowOrderLinesBlock))]
-    private bool _isPlannedOrderMode = true;
+    [NotifyPropertyChangedFor(nameof(ConfirmButtonText))]
+    private bool _isOrderMode = false;
 
-    public bool IsQuickOrderMode => !IsPlannedOrderMode;
+    public bool IsRegularMode => !IsOrderMode;
 
-    public bool CanSelectOrder => IsPlannedOrderMode && ScannedBoxes.Count == 0;
+    public bool CanSelectOrder => IsOrderMode && ScannedBoxes.Count == 0;
 
-    public bool ShowOrderLinesBlock => IsPlannedOrderMode && SelectedOrder != null;
+    public bool ShowOrderLinesBlock => IsOrderMode && SelectedOrder != null;
 
-    public string ConfirmButtonText => IsPlannedOrderMode
+    public string ConfirmButtonText => IsOrderMode
         ? "✅ Завершить отгрузку по заказу"
-        : "✅ Завершить быструю отгрузку";
+        : "✅ Отгрузить коробки";
 
-    // ===== РЕЖИМ 1: ПЛАНОВЫЙ ЗАКАЗ =====
-    [ObservableProperty]
-    private ObservableCollection<Order> _availableOrders = new();
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelectedOrder))]
-    [NotifyPropertyChangedFor(nameof(ShowOrderLinesBlock))]
-    [NotifyPropertyChangedFor(nameof(SelectedOrderInfo))]
-    private Order? _selectedOrder;
-
-    public bool HasSelectedOrder => SelectedOrder != null;
-
-    public string SelectedOrderInfo => SelectedOrder == null
-        ? "Заказ не выбран"
-        : $"{SelectedOrder.Number} · {SelectedOrder.CustomerName ?? "Без получателя"}";
-
-    [ObservableProperty]
-    private ObservableCollection<OrderLine> _orderLines = new();
-
-    // ===== РЕЖИМ 2: БЫСТРАЯ ОТГРУЗКА («ЗАКАЗ С КОЛЕС») =====
+    // ===== ПОЛУЧАТЕЛИ (ДЛЯ ОБЫЧНОЙ ОТГРУЗКИ) =====
     [ObservableProperty]
     private ObservableCollection<Customer> _availableCustomers = new();
 
@@ -59,10 +42,66 @@ public partial class ShippingViewModel : BaseOperationViewModel
     private Customer? _selectedCustomer;
 
     [ObservableProperty]
-    private string _quickOrderComment = string.Empty;
+    private string _shipmentComment = string.Empty;
+
+    // ===== ПЛАНОВЫЕ ЗАКАЗЫ (RESERVED) =====
+    [ObservableProperty]
+    private ObservableCollection<Order> _availableOrders = new();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedOrder))]
+    [NotifyPropertyChangedFor(nameof(ShowOrderLinesBlock))]
+    private Order? _selectedOrder;
+
+    public bool HasSelectedOrder => SelectedOrder != null;
+
+    [ObservableProperty]
+    private ObservableCollection<OrderLine> _orderLines = new();
+
+    // ===== ПОЛНАЯ / ЧАСТИЧНАЯ ОТГРУЗКА (АЛГОРИТМ П. 3) =====
+    [ObservableProperty]
+    private int _shipQuantity;
+
+    [ObservableProperty]
+    private int _maxQuantity;
+
+    [ObservableProperty]
+    private bool _isFullShipmentMode = true;
+
+    [ObservableProperty]
+    private bool _isPartialShipmentMode;
+
+    [ObservableProperty]
+    private bool _canPartialShip;
+
+    [ObservableProperty]
+    private string _shipQuantityDisplay = "0";
+
+    [ObservableProperty]
+    private string _shipModeDescription = "Полная отгрузка (вся коробка)";
+
+    [ObservableProperty]
+    private bool _isQuantityExceeded;
+
+    [ObservableProperty]
+    private bool _hasAvailabilityWarning;
+
+    [ObservableProperty]
+    private string _availabilityWarning = string.Empty;
+
+    [ObservableProperty]
+    private string _shipModeText = "Полная";
+
+    [ObservableProperty]
+    private Color _shipModeColor = Colors.Green;
 
     [ObservableProperty]
     private int _totalScannedPieces;
+	
+	[ObservableProperty]
+    private ObservableCollection<OrderBoxDto> _orderBoxes = new();
+    public bool ShowOrderBoxesBlock => IsOrderMode && SelectedOrder != null && OrderBoxes.Count > 0;
+
 
     public ShippingViewModel(
         DatabaseHelper dbHelper,
@@ -79,53 +118,31 @@ public partial class ShippingViewModel : BaseOperationViewModel
         await LoadCachedDirectoriesAsync();
     }
 
-    /// <summary>
-    /// Загружает из локальной SQLite БД актуальный список получателей и заказов Reserved
-    /// </summary>
     [RelayCommand]
     public async Task LoadCachedDirectoriesAsync()
     {
         try
         {
-            // 1. Загружаем получателей из кэша + добавляем пункт по умолчанию в начало
             var cachedCustomers = await _dbHelper.GetActiveCustomers();
-            var customersList = new List<Customer>
-            {
-                new Customer
-                {
-                    Id = string.Empty,
-                    Name = "Розничный покупатель / Без получателя",
-                    IsActive = true
-                }
-            };
-            customersList.AddRange(cachedCustomers.Select(Customer.FromCache));
+            var customersList = cachedCustomers
+                .Select(Customer.FromCache)
+                .ToList();
 
             AvailableCustomers = new ObservableCollection<Customer>(customersList);
-            if (SelectedCustomer == null)
+
+            if (SelectedCustomer == null || !AvailableCustomers.Any(c => c.Id == SelectedCustomer.Id))
             {
-                SelectedCustomer = AvailableCustomers.FirstOrDefault();
+                SelectedCustomer = AvailableCustomers.FirstOrDefault(c =>
+                    string.Equals(c.Name?.Trim(), "Розничный покупатель", StringComparison.OrdinalIgnoreCase))
+                    ?? AvailableCustomers.FirstOrDefault();
             }
 
-            // 2. Загружаем плановые заказы (Reserved) из кэша
             var cachedOrders = await _dbHelper.GetReservedOrdersWithLines();
             AvailableOrders = new ObservableCollection<Order>(cachedOrders);
-
-            if (AvailableOrders.Count == 0 && IsPlannedOrderMode)
-            {
-                SetWarning("Нет активных заказов (Reserved) в кэше. Выполните синхронизацию или выберите «Заказ с колес».", "⚠️", Colors.Orange);
-            }
-            else
-            {
-                SetStatus(
-                    IsPlannedOrderMode ? "Выберите заказ и сканируйте коробки" : "Сканируйте коробки для быстрой отгрузки",
-                    "📷",
-                    Colors.Gray);
-            }
         }
         catch (Exception ex)
         {
             Logger.Error($"❌ Ошибка загрузки справочников из SQLite: {ex.Message}");
-            SetError($"Ошибка загрузки данных: {ex.Message}");
         }
     }
 
@@ -143,10 +160,9 @@ public partial class ShippingViewModel : BaseOperationViewModel
                 return;
             }
 
-            await _syncService.SyncCustomersAndOrders();
             await _syncService.RefreshLocalCacheFromServer();
             await LoadCachedDirectoriesAsync();
-            SetSuccess("Заказы и получатели обновлены с сервера");
+            SetSuccess("Данные обновлены с сервера");
         }
         catch (Exception ex)
         {
@@ -159,9 +175,9 @@ public partial class ShippingViewModel : BaseOperationViewModel
     }
 
     [RelayCommand]
-    public async Task SwitchToPlannedMode()
+    public async Task SwitchToRegularMode()
     {
-        if (IsPlannedOrderMode) return;
+        if (IsRegularMode) return;
 
         if (ScannedBoxes.Count > 0)
         {
@@ -173,36 +189,49 @@ public partial class ShippingViewModel : BaseOperationViewModel
             ClearSession();
         }
 
-        IsPlannedOrderMode = true;
-        OnPropertyChanged(nameof(CanSelectOrder));
-        SetStatus("Режим планового заказа. Выберите заказ.", "📋", Colors.Blue);
-    }
-
-    [RelayCommand]
-    public async Task SwitchToQuickMode()
-    {
-        if (IsQuickOrderMode) return;
-
-        if (ScannedBoxes.Count > 0)
-        {
-            var confirm = await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                "Смена режима",
-                "Список отсканированных коробок будет очищен. Продолжить?",
-                "Да", "Нет");
-            if (confirm != true) return;
-            ClearSession();
-        }
-
-        IsPlannedOrderMode = false;
+        IsOrderMode = false;
         SelectedOrder = null;
         OrderLines.Clear();
         OnPropertyChanged(nameof(CanSelectOrder));
-        SetStatus("Быстрая отгрузка («Заказ с колес»). Сканируйте коробки.", "⚡", Colors.DarkGreen);
+        SetStatus("Обычная отгрузка (без заказа)", "📦", Colors.Gray);
+    }
+
+    [RelayCommand]
+    public async Task SwitchToOrderMode()
+    {
+        if (IsOrderMode) return;
+
+        if (ScannedBoxes.Count > 0)
+        {
+            var confirm = await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+                "Смена режима",
+                "Список отсканированных коробок будет очищен. Продолжить?",
+                "Да", "Нет");
+            if (confirm != true) return;
+            ClearSession();
+        }
+
+        IsOrderMode = true;
+        CanPartialShip = false;
+        IsPartialShipmentMode = false;
+        IsFullShipmentMode = true;
+        OnPropertyChanged(nameof(CanSelectOrder));
+
+        if (AvailableOrders.Count == 0)
+        {
+            SetWarning("Нет активных заказов (Reserved) в кэше. Выполните синхронизацию.", "⚠️", Colors.Orange);
+        }
+        else
+        {
+            SetStatus("Выберите заказ и сканируйте коробки", "📋", Colors.Blue);
+        }
     }
 
     partial void OnSelectedOrderChanged(Order? value)
     {
         OrderLines.Clear();
+        OrderBoxes.Clear();
+        OnPropertyChanged(nameof(ShowOrderBoxesBlock));
         if (value == null) return;
 
         foreach (var line in value.Lines)
@@ -212,9 +241,34 @@ public partial class ShippingViewModel : BaseOperationViewModel
             OrderLines.Add(line);
         }
 
+        foreach (var box in value.Boxes)
+        {
+            box.IsScanned = false;
+            OrderBoxes.Add(box);
+        }
+
+        OnPropertyChanged(nameof(ShowOrderBoxesBlock));
         OrderNumber = value.Number;
         OrderId = value.Id;
         SetStatus($"Заказ {value.Number}: сканируйте коробки", "📦", Colors.Blue);
+    }
+
+    partial void OnShipQuantityDisplayChanged(string value)
+    {
+        if (!IsPartialShipmentMode) return;
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            ShipQuantity = 0;
+            ValidateQuantity();
+            return;
+        }
+
+        if (int.TryParse(value, out int parsed))
+        {
+            ShipQuantity = Math.Max(0, parsed);
+            ValidateQuantity();
+        }
     }
 
     protected override async Task ProcessBoxScan(string barcode)
@@ -224,28 +278,25 @@ public partial class ShippingViewModel : BaseOperationViewModel
 
         try
         {
-            // 1. В плановом режиме должен быть выбран заказ
-            if (IsPlannedOrderMode && SelectedOrder == null)
+            if (IsOrderMode && SelectedOrder == null)
             {
                 SetError("Сначала выберите плановый заказ из списка");
                 return;
             }
 
-            // 2. Проверка дубликата в текущей сессии
             if (ScannedBoxes.Any(b => b.Barcode == barcode))
             {
-                SetError("Эта коробка уже отсканирована в текущей сессии");
+                SetError("Коробка уже отсканирована в этой сессии");
                 return;
             }
 
-            // 3. Парсинг ШК коробки
             if (!TryParseBoxBarcode(barcode, out var ean13, out _, out _, out _, out var boxNumber))
             {
                 SetError("Некорректный формат штрихкода");
                 return;
             }
 
-            // 4. Поиск коробки в локальной БД SQLite
+            // 3.3. Проверка наличия в локальной БД
             var cachedBox = await _dbHelper.GetActiveBoxByBarcode(barcode);
             if (cachedBox == null)
             {
@@ -254,21 +305,26 @@ public partial class ShippingViewModel : BaseOperationViewModel
             }
 
             var box = Box.FromCache(cachedBox);
+            Logger.Info($"📦 Коробка найдена в локальной БД: #{box.BoxNumber}, остаток: {box.CurrentQuantity}, статус: {box.Status}");
 
-            // 5. Проверка статуса коробки
+            // 3.3.2. Проверка статуса
             if (box.Status == BoxStatus.Draft)
             {
                 SetError($"Коробка #{boxNumber} не активирована (Draft)");
                 return;
             }
 
-            if (box.Status != BoxStatus.Active && box.Status != BoxStatus.Reserved)
+            if (box.Status == BoxStatus.Shipped ||
+                box.Status == BoxStatus.Empty ||
+                box.Status == BoxStatus.Discarded)
             {
-                SetError($"Коробка #{boxNumber} недоступна для отгрузки (статус: {box.Status})");
+                SetError($"Коробка #{boxNumber} не найдена");
                 return;
             }
 
-            if (box.CurrentQuantity <= 0)
+            // 3.4. Количество из локальной БД
+            int availableQuantity = box.CurrentQuantity;
+            if (availableQuantity <= 0)
             {
                 SetError($"Коробка #{boxNumber} пуста (остаток: 0)");
                 return;
@@ -279,19 +335,29 @@ public partial class ShippingViewModel : BaseOperationViewModel
                 box.ProductName = await GetProductName(box.ProductEan13);
             }
 
-            // 6. Специфичные проверки для Режима 1 (Плановый заказ)
-            if (IsPlannedOrderMode && SelectedOrder != null)
+			// ===== ПРОВЕРКИ ДЛЯ РЕЖИМА "ПО ЗАКАЗУ" =====
+            if (IsOrderMode && SelectedOrder != null)
             {
-                // 6.1. Блокировка коробок, зарезервированных под ДРУГИЕ заказы
-                if (box.Status == BoxStatus.Reserved &&
-                    !string.IsNullOrWhiteSpace(box.OrderId) &&
+                // Блокируем коробки, зарезервированные под ДРУГОЙ заказ
+                if (!string.IsNullOrWhiteSpace(box.OrderId) &&
                     !string.Equals(box.OrderId, SelectedOrder.Id, StringComparison.OrdinalIgnoreCase))
                 {
                     SetError($"Коробка #{boxNumber} зарезервирована под другой заказ!");
                     return;
                 }
 
-                // 6.2. Проверка соответствия Товара и Сорта строкам заказа
+                // Если в вебе к заказу привязаны конкретные коробки — проверяем, что отсканирована одна из них
+                var reservedOrderBox = OrderBoxes.FirstOrDefault(ob =>
+                    string.Equals(ob.Barcode, box.Barcode, StringComparison.OrdinalIgnoreCase));
+
+                if (OrderBoxes.Count > 0 && reservedOrderBox == null)
+                {
+                    var expectedNumbers = string.Join(", ", OrderBoxes.Where(b => !b.IsScanned).Select(b => $"#{b.BoxNumber}"));
+                    SetError($"Коробка #{boxNumber} не привязана к заказу {SelectedOrder.Number}. Ожидаются: {expectedNumbers}");
+                    return;
+                }
+
+                // Проверка соответствия товара и сорта
                 var matchingLine = OrderLines.FirstOrDefault(l =>
                     (!string.IsNullOrEmpty(box.ProductId) && string.Equals(l.ProductId, box.ProductId, StringComparison.OrdinalIgnoreCase) ||
                      !string.IsNullOrEmpty(box.ProductEan13) && l.Ean13 == box.ProductEan13) &&
@@ -303,108 +369,396 @@ public partial class ShippingViewModel : BaseOperationViewModel
                     return;
                 }
 
-                // 6.3. Контроль недопущения перегруза
-                if (matchingLine.ScannedQuantity + box.CurrentQuantity > matchingLine.PlannedQuantity)
+                int remainingPlan = matchingLine.PlannedQuantity - matchingLine.ScannedQuantity;
+                if (remainingPlan <= 0)
                 {
-                    int remaining = matchingLine.PlannedQuantity - matchingLine.ScannedQuantity;
-                    SetError($"Перегруз по позиции «{matchingLine.ProductName}» ({matchingLine.GradeDisplay})! Осталось набрать: {remaining} шт., в коробке: {box.CurrentQuantity} шт.");
+                    SetError($"Позиция «{matchingLine.ProductName}» ({matchingLine.GradeDisplay}) уже полностью собрана ({matchingLine.PlannedQuantity} шт.)!");
                     return;
                 }
 
-                // Обновляем факт по строке заказа
-                matchingLine.ScannedQuantity += box.CurrentQuantity;
+                int qtyToTake = reservedOrderBox != null
+                    ? Math.Min(reservedOrderBox.EffectiveQuantity, remainingPlan)
+                    : Math.Min(box.CurrentQuantity, remainingPlan);
+
+                // Сохраняем фактическое списываемое количество в объект сессии для корректного подсчёта
+                box.CurrentQuantity = qtyToTake;
+                matchingLine.ScannedQuantity += qtyToTake;
                 matchingLine.ScannedBoxesCount += 1;
-            }
-            else
-            {
-                // Режим 2 («Заказ с колес»): предупреждаем, если коробка в резерве под плановый заказ
-                if (box.Status == BoxStatus.Reserved)
-                {
-                    SetError($"Коробка #{boxNumber} зарезервирована под плановый заказ и недоступна для быстрой отгрузки");
-                    return;
-                }
-            }
 
-            // 7. Добавляем коробку в сессию
+                if (reservedOrderBox != null)
+                {
+                    reservedOrderBox.IsScanned = true;
+                }
+
+                AddBoxToList(box);
+                RecalculateTotals();
+                return;
+            }
+            // ===== ПРОВЕРКИ ДЛЯ ОБЫЧНОЙ ОТГРУЗКИ (АЛГОРИТМ П. 3) =====
+            if (box.Status == BoxStatus.Reserved)
+            {
+                SetWarning($"Коробка #{boxNumber} зарезервирована", "⚠️", Colors.Orange);
+            }
+            var pendingCount = await _syncQueueService.GetPendingCount();
+            if (pendingCount > 0 && box.Status != BoxStatus.Reserved)
+            {
+                SetWarning($"Есть несинхронизированные операции ({pendingCount}). Данные могут быть неактуальны.", "⚠️", Colors.Orange);
+            }
+            _currentSelectedBox = box;
+            MaxQuantity = availableQuantity;
+            BoxNumberDisplay = box.BoxNumber.ToString();
             AddBoxToList(box);
+            UpdateModes();
             RecalculateTotals();
         }
         catch (Exception ex)
         {
-            Logger.Error($"❌ Ошибка при сканировании коробки: {ex.Message}");
             SetError($"Ошибка: {ex.Message}");
+            Logger.Error($"Ошибка сканирования: {ex.Message}");
         }
         finally
         {
             IsLoading = false;
         }
     }
-
-    protected override void OnBoxRemoved(Box box)
+    private void UpdateModes()
     {
-        if (IsPlannedOrderMode && SelectedOrder != null)
+        if (IsOrderMode)
         {
-            var matchingLine = OrderLines.FirstOrDefault(l =>
-                (!string.IsNullOrEmpty(box.ProductId) && string.Equals(l.ProductId, box.ProductId, StringComparison.OrdinalIgnoreCase) ||
-                 !string.IsNullOrEmpty(box.ProductEan13) && l.Ean13 == box.ProductEan13) &&
-                string.Equals(l.Grade, box.Grade, StringComparison.OrdinalIgnoreCase));
-
-            if (matchingLine != null)
+            CanPartialShip = false;
+            IsFullShipmentMode = true;
+            IsPartialShipmentMode = false;
+            return;
+        }
+        if (ScannedBoxes.Count > 1)
+        {
+            CanPartialShip = false;
+            IsFullShipmentMode = true;
+            IsPartialShipmentMode = false;
+            ShipQuantity = ScannedBoxes.Sum(b => b.CurrentQuantity);
+            ShipQuantityDisplay = ShipQuantity.ToString();
+            ShipModeDescription = "Полная отгрузка (все коробки)";
+            ShipModeText = "Полная";
+            ShipModeColor = Colors.Green;
+        }
+        else if (ScannedBoxes.Count == 1)
+        {
+            CanPartialShip = true;
+            if (!IsPartialShipmentMode)
             {
-                matchingLine.ScannedQuantity = Math.Max(0, matchingLine.ScannedQuantity - box.CurrentQuantity);
-                matchingLine.ScannedBoxesCount = Math.Max(0, matchingLine.ScannedBoxesCount - 1);
+                IsFullShipmentMode = true;
+                ShipQuantity = _currentSelectedBox?.CurrentQuantity ?? 0;
+                ShipQuantityDisplay = ShipQuantity.ToString();
+                ShipModeDescription = "Полная отгрузка (вся коробка)";
+                ShipModeText = "Полная";
+                ShipModeColor = Colors.Green;
             }
         }
-
-        RecalculateTotals();
-    }
-
-    private void RecalculateTotals()
-    {
-        TotalScannedPieces = ScannedBoxes.Sum(b => b.CurrentQuantity);
-        OnPropertyChanged(nameof(CanSelectOrder));
-    }
-
-    public override void ClearSession()
-    {
-        base.ClearSession();
-        MainThread.BeginInvokeOnMainThread(() =>
+        else
         {
-            TotalScannedPieces = 0;
-            foreach (var line in OrderLines)
-            {
-                line.ScannedQuantity = 0;
-                line.ScannedBoxesCount = 0;
-            }
-            OnPropertyChanged(nameof(CanSelectOrder));
-        });
+            CanPartialShip = false;
+            IsFullShipmentMode = true;
+            IsPartialShipmentMode = false;
+            ShipQuantity = 0;
+            ShipQuantityDisplay = "0";
+            ShipModeDescription = "Полная отгрузка";
+            ShipModeText = "Полная";
+            ShipModeColor = Colors.Green;
+        }
     }
-
-    // ============================================================
-    // ЗАВЕРШЕНИЕ ОТГРУЗКИ (РЕЖИМ 1 И РЕЖИМ 2)
-    // ============================================================
+    [RelayCommand]
+    public void SetFullShipment()
+    {
+        if (!CanPartialShip && ScannedBoxes.Count > 1) return;
+        IsFullShipmentMode = true;
+        IsPartialShipmentMode = false;
+        ShipQuantity = _currentSelectedBox?.CurrentQuantity ?? ScannedBoxes.Sum(b => b.CurrentQuantity);
+        ShipQuantityDisplay = ShipQuantity.ToString();
+        ShipModeDescription = ScannedBoxes.Count > 1
+        ? "Полная отгрузка (все коробки)"
+        : "Полная отгрузка (вся коробка)";
+        ShipModeText = "Полная";
+        ShipModeColor = Colors.Green;
+        IsQuantityExceeded = false;
+        HasAvailabilityWarning = false;
+        AvailabilityWarning = string.Empty;
+    }
+    [RelayCommand]
+    public async Task SetPartialShipment()
+    {
+        if (!CanPartialShip)
+        {
+            await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+            "Информация",
+            "Частичная отгрузка доступна только для одной коробки",
+            "OK"
+            );
+            return;
+        }
+        IsFullShipmentMode = false;
+        IsPartialShipmentMode = true;
+        ShipQuantity = _currentSelectedBox?.CurrentQuantity ?? 0;
+        ShipQuantityDisplay = ShipQuantity.ToString();
+        ShipModeDescription = "Частичная отгрузка (укажите количество)";
+        ShipModeText = "Частичная";
+        ShipModeColor = Colors.Orange;
+        ValidateQuantity();
+    }
+    [RelayCommand]
+    public void IncreaseQuantity()
+    {
+        if (!IsPartialShipmentMode || _currentSelectedBox == null) return;
+        if (ShipQuantity < _currentSelectedBox.CurrentQuantity)
+        {
+            ShipQuantity++;
+            ShipQuantityDisplay = ShipQuantity.ToString();
+            ValidateQuantity();
+        }
+    }
+    [RelayCommand]
+    public void DecreaseQuantity()
+    {
+        if (!IsPartialShipmentMode || _currentSelectedBox == null) return;
+        if (ShipQuantity > 1)
+        {
+            ShipQuantity--;
+            ShipQuantityDisplay = ShipQuantity.ToString();
+            ValidateQuantity();
+        }
+    }
+    private void ValidateQuantity()
+    {
+        if (ShipQuantity > MaxQuantity && MaxQuantity > 0)
+        {
+            IsQuantityExceeded = true;
+            HasAvailabilityWarning = true;
+            AvailabilityWarning = $"Указано {ShipQuantity} шт., доступно {MaxQuantity} шт.";
+        }
+        else
+        {
+            IsQuantityExceeded = false;
+            HasAvailabilityWarning = false;
+            AvailabilityWarning = string.Empty;
+        }
+    }
     public override async Task ConfirmOperation()
     {
         if (ScannedBoxes.Count == 0)
         {
             await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                "Внимание",
-                "Отсканируйте хотя бы одну коробку перед завершением отгрузки",
-                "OK");
+            "Внимание",
+            "Нет коробок для отгрузки",
+            "OK"
+            );
             return;
         }
-
-        if (IsPlannedOrderMode)
+        if (IsOrderMode)
         {
-            await CompletePlannedOrderShipmentAsync();
+            await ConfirmOrderShipmentAsync();
         }
         else
         {
-            await CompleteQuickOrderShipmentAsync();
+            await ConfirmRegularShipmentAsync();
         }
     }
-
-    private async Task CompletePlannedOrderShipmentAsync()
+    // ============================================================
+    // 1. ОБЫЧНАЯ ОТГРУЗКА (СТРОГО ПО АЛГОРИТМУ П. 3.5 – 3.10)
+    // ============================================================
+    private async Task ConfirmRegularShipmentAsync()
+    {
+        if (IsPartialShipmentMode && ShipQuantity <= 0)
+        {
+            await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+            "Ошибка",
+            "Укажите количество для отгрузки",
+            "OK"
+            );
+            return;
+        }
+        if (IsPartialShipmentMode && ShipQuantity > MaxQuantity)
+        {
+            await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+            "Ошибка",
+            $"Нельзя отгрузить больше {MaxQuantity} шт.",
+            "OK"
+            );
+            return;
+        }
+        IsLoading = true;
+        bool operationSucceeded = false;
+        var boxes = ScannedBoxes.ToList();
+        int shippedCount = 0;
+        int partialCount = 0;
+        int localCount = 0;
+        int totalShippedQuantity = 0;
+        var errors = new List<string>();
+        var selectedCustomerId = string.IsNullOrWhiteSpace(SelectedCustomer?.Id) ? null : SelectedCustomer.Id;
+        var comment = string.IsNullOrWhiteSpace(ShipmentComment) ? null : ShipmentComment.Trim();
+        try
+        {
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                var box = boxes[i];
+                int quantityToShip;
+                bool isFullShipment;
+                if (i == boxes.Count - 1 && IsPartialShipmentMode && CanPartialShip)
+                {
+                    quantityToShip = ShipQuantity;
+                    isFullShipment = false;
+                }
+                else
+                {
+                    quantityToShip = box.CurrentQuantity;
+                    isFullShipment = true;
+                }
+                if (quantityToShip <= 0) continue;
+                if (quantityToShip > box.CurrentQuantity) quantityToShip = box.CurrentQuantity;
+                try
+                {
+                    await SaveLocalShipment(box, quantityToShip, isFullShipment, selectedCustomerId, comment);
+                    localCount++;
+                    totalShippedQuantity += quantityToShip;
+                    if (isFullShipment)
+                        shippedCount++;
+                    else
+                        partialCount++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Ошибка отгрузки коробки #{box.BoxNumber}: {ex.Message}");
+                    errors.Add($"#{box.BoxNumber}: {ex.Message}");
+                }
+            }
+            var pendingCount = await _syncQueueService.GetPendingCount();
+            var message = $"Обработано {boxes.Count} коробок.\n" +
+            $"Всего отгружено: {totalShippedQuantity} шт.\n\n";
+            if (shippedCount > 0) message += $"✅ Полностью отгружено: {shippedCount}\n";
+            if (partialCount > 0) message += $"✂️ Частично отгружено: {partialCount}\n";
+            if (localCount > 0) message += $"📴 Сохранено локально: {localCount}\n";
+            if (errors.Any()) message += $"\n⚠️ Ошибки:\n{string.Join("\n", errors)}";
+            if (pendingCount > 0)
+            {
+                message += $"\n\n📤 Ожидает синхронизации: {pendingCount} операций.\n" +
+                $"Синхронизируйте вручную в разделе 'Очередь'.";
+            }
+            else
+            {
+                message += "\n\n✅ Все операции синхронизированы!";
+            }
+            await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+            errors.Any() ? "Внимание" : "Успешно",
+            message,
+            "OK"
+            );
+            operationSucceeded = true;
+        }
+        catch (Exception ex)
+        {
+            await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+            "Ошибка",
+            $"Не удалось выполнить отгрузку: {ex.Message}",
+            "OK"
+            );
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+        if (operationSucceeded)
+        {
+            ShipmentComment = string.Empty;
+            ClearSession();
+            OnOperationCompleted();
+        }
+    }
+    private async Task SaveLocalShipment(
+    Box box,
+    int quantityToShip,
+    bool isFullShipment,
+    string? customerId = null,
+    string? comment = null)
+    {
+        if (quantityToShip <= 0)
+        {
+            Logger.Warning($"⚠️ Попытка отгрузки с quantity=0 для #{box.BoxNumber}");
+            return;
+        }
+        if (quantityToShip > box.CurrentQuantity)
+        {
+            Logger.Warning($"⚠️ quantityToShip ({quantityToShip}) > CurrentQuantity ({box.CurrentQuantity}). Корректируем.");
+            quantityToShip = box.CurrentQuantity;
+            isFullShipment = true;
+        }
+        var operationTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var operationTimeUtc = DateTimeOffset.FromUnixTimeMilliseconds(operationTimeMs).UtcDateTime;
+        int newQuantity = box.CurrentQuantity - quantityToShip;
+        BoxStatus newStatus;
+        // 3.6. Рассчитать новый статус:
+        // Полная отгрузка → Shipped (кол-во = 0)
+        // Частичная, new_quantity == 0 → Empty
+        // Частичная, new_quantity > 0 → Active
+        if (isFullShipment)
+        {
+            newStatus = BoxStatus.Shipped;
+            newQuantity = 0;
+        }
+        else
+        {
+            if (newQuantity == 0)
+                newStatus = BoxStatus.Empty;
+            else
+                newStatus = BoxStatus.Active;
+        }
+        // 3.7. Сохранить в локальную БД
+        if (newStatus == BoxStatus.Shipped ||
+        newStatus == BoxStatus.Empty ||
+        newStatus == BoxStatus.Discarded)
+        {
+            await _dbHelper.DeleteBoxByBarcode(box.Barcode);
+            Logger.Info($"🗑️ Удалена архивная коробка из кэша: {box.Barcode} (status={newStatus})");
+        }
+        else
+        {
+            await _dbHelper.ForceUpdateBoxStatus(
+            barcode: box.Barcode,
+            newStatus: newStatus,
+            newQuantity: newQuantity,
+            operationTime: operationTimeMs
+            );
+        }
+        // 3.9. Создать транзакцию в Queue (тип: Shipping)
+        var payload = new
+        {
+            boxId = box.Id,
+            barcode = box.Barcode,
+            boxNumber = box.BoxNumber,
+            ean13 = box.ProductEan13,
+            productName = box.ProductName,
+            grade = box.Grade,
+            quantity = quantityToShip,
+            isFullShipment = isFullShipment,
+            currentQuantity = box.CurrentQuantity,
+            newQuantity = newQuantity,
+            previousStatus = (int)box.Status,
+            previousQuantity = box.CurrentQuantity,
+            customerId = customerId,
+            comment = comment,
+            operationTime = operationTimeUtc
+        };
+        await _syncQueueService.EnqueueAsync(
+        operationType: "Shipping",
+        barcode: box.Barcode,
+        payload: payload,
+        deviceId: Constants.DeviceId,
+        createdAt: operationTimeMs
+        );
+        Logger.Info($"📴 Сохранена локальная отгрузка: #{box.BoxNumber}, {quantityToShip} шт., isFullShipment={isFullShipment}, новый статус={newStatus}, новое количество={newQuantity}");
+    }
+    // ============================================================
+    // 2. ОТГРУЗКА ПО ПЛАНОВОМУ ЗАКАЗУ (RESERVED)
+    // ============================================================
+    
+	private async Task ConfirmOrderShipmentAsync()
     {
         if (SelectedOrder == null)
         {
@@ -412,7 +766,6 @@ public partial class ShippingViewModel : BaseOperationViewModel
             return;
         }
 
-        // Предупреждение, если заказ собран не полностью
         var incompleteLines = OrderLines.Where(l => l.ScannedQuantity < l.PlannedQuantity).ToList();
         if (incompleteLines.Any())
         {
@@ -431,20 +784,25 @@ public partial class ShippingViewModel : BaseOperationViewModel
             var orderId = SelectedOrder.Id;
             var orderNumber = SelectedOrder.Number;
 
-            // Удаляем отгруженные коробки из локального кэша SQLite (они перешли в Shipped)
-            foreach (var bc in barcodes)
-            {
-                await _dbHelper.DeleteBoxByBarcode(bc);
-            }
-
-            // Удаляем завершённый заказ из локального кэша
-            await _dbHelper.DeleteOrderFromCache(orderId);
-
-            // Пробуем сразу отправить на сервер
             var (success, isNetworkError, errorMessage) = await _apiService.ShipOrderAsync(orderId, barcodes);
 
             if (success)
             {
+                // Удаляем заказ и списанные коробки из локального кэша ТОЛЬКО после подтверждения сервера
+                foreach (var scannedBox in ScannedBoxes)
+                {
+                    var cached = await _dbHelper.GetBoxByBarcode(scannedBox.Barcode);
+                    if (cached != null)
+                    {
+                        int left = cached.current_quantity - scannedBox.CurrentQuantity;
+                        if (left <= 0)
+                            await _dbHelper.DeleteBoxByBarcode(scannedBox.Barcode);
+                        else
+                            await _dbHelper.ForceUpdateBoxStatus(scannedBox.Barcode, BoxStatus.Active, left);
+                    }
+                }
+                await _dbHelper.DeleteOrderFromCache(orderId);
+
                 await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
                     "Отгрузка завершена",
                     $"Заказ {orderNumber} успешно отгружен ({barcodes.Count} кор., {TotalScannedPieces} шт.).",
@@ -452,7 +810,20 @@ public partial class ShippingViewModel : BaseOperationViewModel
             }
             else if (isNetworkError)
             {
-                // Слабый Wi-Fi / офлайн: сохраняем в очередь синхронизации
+                foreach (var scannedBox in ScannedBoxes)
+                {
+                    var cached = await _dbHelper.GetBoxByBarcode(scannedBox.Barcode);
+                    if (cached != null)
+                    {
+                        int left = cached.current_quantity - scannedBox.CurrentQuantity;
+                        if (left <= 0)
+                            await _dbHelper.DeleteBoxByBarcode(scannedBox.Barcode);
+                        else
+                            await _dbHelper.ForceUpdateBoxStatus(scannedBox.Barcode, BoxStatus.Active, left);
+                    }
+                }
+                await _dbHelper.DeleteOrderFromCache(orderId);
+
                 await _syncQueueService.EnqueueAsync(
                     operationType: "OrderShipment",
                     barcode: orderNumber,
@@ -471,6 +842,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
             }
             else
             {
+                // При ошибке сервера НЕ удаляем заказ и коробки из локального кэша!
                 await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
                     "Ошибка сервера",
                     $"Сервер отклонил отгрузку заказа {orderNumber}:\n{errorMessage}",
@@ -480,6 +852,8 @@ public partial class ShippingViewModel : BaseOperationViewModel
 
             SelectedOrder = null;
             OrderLines.Clear();
+            OrderBoxes.Clear();
+            OnPropertyChanged(nameof(ShowOrderBoxesBlock));
             ClearSession();
             OnOperationCompleted();
         }
@@ -493,75 +867,84 @@ public partial class ShippingViewModel : BaseOperationViewModel
             IsLoading = false;
         }
     }
-
-    private async Task CompleteQuickOrderShipmentAsync()
+	
+    // ============================================================
+    // 3.11. ОТМЕНА СКАНИРОВАНИЯ (КНОПКА ✕)
+    // ============================================================
+    protected override void OnBoxRemoved(Box box)
     {
-        IsLoading = true;
-        try
+        if (IsOrderMode && SelectedOrder != null)
         {
-            var barcodes = ScannedBoxes.Select(b => b.Barcode).ToList();
-            var customerId = string.IsNullOrWhiteSpace(SelectedCustomer?.Id) ? null : SelectedCustomer.Id;
-            var customerName = SelectedCustomer?.Name ?? "Розничный покупатель";
-            var comment = string.IsNullOrWhiteSpace(QuickOrderComment) ? null : QuickOrderComment.Trim();
+            var matchingLine = OrderLines.FirstOrDefault(l =>
+                (!string.IsNullOrEmpty(box.ProductId) && string.Equals(l.ProductId, box.ProductId, StringComparison.OrdinalIgnoreCase) ||
+                 !string.IsNullOrEmpty(box.ProductEan13) && l.Ean13 == box.ProductEan13) &&
+                string.Equals(l.Grade, box.Grade, StringComparison.OrdinalIgnoreCase));
 
-            // Удаляем отгруженные коробки из локального кэша SQLite
-            foreach (var bc in barcodes)
+            if (matchingLine != null)
             {
-                await _dbHelper.DeleteBoxByBarcode(bc);
+                matchingLine.ScannedQuantity = Math.Max(0, matchingLine.ScannedQuantity - box.CurrentQuantity);
+                matchingLine.ScannedBoxesCount = Math.Max(0, matchingLine.ScannedBoxesCount - 1);
             }
 
-            // Отправляем на POST /api/orders/tsd-quick-ship
-            var (success, isNetworkError, createdOrderNumber, errorMessage) =
-                await _apiService.QuickTsdShipAsync(customerId, comment, barcodes);
-
-            if (success)
+            var reservedOrderBox = OrderBoxes.FirstOrDefault(ob =>
+                string.Equals(ob.Barcode, box.Barcode, StringComparison.OrdinalIgnoreCase));
+            if (reservedOrderBox != null)
             {
-                await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                    "Быстрая отгрузка завершена",
-                    $"Создан и отгружен заказ {createdOrderNumber}\nПолучатель: {customerName}\nКоробок: {barcodes.Count} ({TotalScannedPieces} шт.)",
-                    "OK");
+                reservedOrderBox.IsScanned = false;
             }
-            else if (isNetworkError)
+        }
+        else
+        {
+            if (ScannedBoxes.Count == 0)
             {
-                // Слабый Wi-Fi / офлайн: сохраняем в очередь синхронизации
-                await _syncQueueService.EnqueueAsync(
-                    operationType: "QuickOrderShipment",
-                    barcode: $"QUICK_{DateTimeOffset.Now:HHmmss}",
-                    payload: new
-                    {
-                        customerId = customerId,
-                        customerName = customerName,
-                        comment = comment,
-                        scannedBarcodes = barcodes
-                    },
-                    deviceId: Constants.DeviceId);
-
-                await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                    "Сохранено офлайн",
-                    $"Нет связи с сервером. Быстрая отгрузка ({barcodes.Count} кор., {TotalScannedPieces} шт.) сохранена в очередь и отправится при синхронизации.",
-                    "OK");
+                _currentSelectedBox = null;
+                CanPartialShip = false;
+                ShipQuantity = 0;
+                ShipQuantityDisplay = "0";
+            }
+            else if (ScannedBoxes.Count == 1)
+            {
+                _currentSelectedBox = ScannedBoxes.First();
+                MaxQuantity = _currentSelectedBox.CurrentQuantity;
+                UpdateModes();
             }
             else
             {
-                await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                    "Ошибка сервера",
-                    $"Сервер отклонил быструю отгрузку:\n{errorMessage}",
-                    "OK");
-                return;
+                CanPartialShip = false;
+                IsFullShipmentMode = true;
+                IsPartialShipmentMode = false;
+                ShipQuantity = ScannedBoxes.Sum(b => b.CurrentQuantity);
+                ShipQuantityDisplay = ShipQuantity.ToString();
+                ShipModeDescription = "Полная отгрузка (все коробки)";
+                ShipModeText = "Полная";
+                ShipModeColor = Colors.Green;
             }
-
-            QuickOrderComment = string.Empty;
-            ClearSession();
-            OnOperationCompleted();
         }
-        catch (Exception ex)
+        RecalculateTotals();
+    }
+    private void RecalculateTotals()
+    {
+        TotalScannedPieces = ScannedBoxes.Sum(b => b.CurrentQuantity);
+        OnPropertyChanged(nameof(CanSelectOrder));
+    }
+    public override void ClearSession()
+    {
+        base.ClearSession();
+        MainThread.BeginInvokeOnMainThread(() =>
         {
-            Logger.Error($"❌ Ошибка быстрой отгрузки: {ex.Message}");
-            await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync("Ошибка", ex.Message, "OK");
-        }
-        finally
-        {
-            IsLoading = false;
-        }
+            _currentSelectedBox = null;
+            CanPartialShip = false;
+            IsFullShipmentMode = true;
+            IsPartialShipmentMode = false;
+            ShipQuantity = 0;
+            ShipQuantityDisplay = "0";
+            TotalScannedPieces = 0;
+            foreach (var line in OrderLines)
+            {
+                line.ScannedQuantity = 0;
+                line.ScannedBoxesCount = 0;
+            }
+            OnPropertyChanged(nameof(CanSelectOrder));
+        });
     }
 }

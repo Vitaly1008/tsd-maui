@@ -56,6 +56,7 @@ public class DatabaseHelper
             await _database.CreateTableAsync<CustomerCache>();
             await _database.CreateTableAsync<OrderCache>();
             await _database.CreateTableAsync<OrderLineCache>();
+            await _database.CreateTableAsync<OrderBoxCache>();
 
             await _database.ExecuteAsync(
                 "CREATE INDEX IF NOT EXISTS idx_transactions_synced ON offline_transactions(is_synced, created_at)"
@@ -75,12 +76,7 @@ public class DatabaseHelper
             await _database.ExecuteAsync(
                 "CREATE INDEX IF NOT EXISTS idx_transactions_created ON offline_transactions(created_at)"
             );
-            
-            // ============================================================
-            // Одноразовая (идемпотентная) чистка архивных коробок.
-            // Локальная БД должна хранить ТОЛЬКО Draft/Active/Reserved.
-            // Выполняется при каждом старте — безвредно, если чистить нечего.
-            // ============================================================
+
             try
             {
                 var deleted = await _database.ExecuteAsync(
@@ -1194,11 +1190,15 @@ public class DatabaseHelper
         }
     }
 
-    public async Task SyncReservedOrders(List<OrderCache> orders, List<OrderLineCache> lines)
+    public async Task SyncReservedOrders(
+        List<OrderCache> orders,
+        List<OrderLineCache> lines,
+        List<OrderBoxCache>? boxes = null)
     {
         try
         {
             var db = await GetDatabaseAsync();
+            await db.ExecuteAsync("DELETE FROM order_boxes_cache");
             await db.ExecuteAsync("DELETE FROM order_lines_cache");
             await db.ExecuteAsync("DELETE FROM orders_cache");
 
@@ -1206,8 +1206,10 @@ public class DatabaseHelper
                 await db.InsertAllAsync(orders);
             if (lines.Count > 0)
                 await db.InsertAllAsync(lines);
+            if (boxes != null && boxes.Count > 0)
+                await db.InsertAllAsync(boxes);
 
-            Logger.Info($"✅ Синхронизировано заказов Reserved: {orders.Count}, строк: {lines.Count}");
+            Logger.Info($"✅ Синхронизировано заказов Reserved: {orders.Count}, строк: {lines.Count}, коробок: {boxes?.Count ?? 0}");
         }
         catch (Exception ex)
         {
@@ -1224,11 +1226,13 @@ public class DatabaseHelper
                 .OrderBy(o => o.number)
                 .ToListAsync();
             var allLines = await db.Table<OrderLineCache>().ToListAsync();
+            var allBoxes = await db.Table<OrderBoxCache>().ToListAsync();
 
             return orders.Select(o =>
             {
                 var orderLines = allLines.Where(l => l.order_id == o.order_id).ToList();
-                return Order.FromCache(o, orderLines);
+                var orderBoxes = allBoxes.Where(b => b.order_id == o.order_id).ToList();
+                return Order.FromCache(o, orderLines, orderBoxes);
             }).ToList();
         }
         catch (Exception ex)
@@ -1243,6 +1247,7 @@ public class DatabaseHelper
         try
         {
             var db = await GetDatabaseAsync();
+            await db.ExecuteAsync("DELETE FROM order_boxes_cache WHERE order_id = ?", orderId);
             await db.ExecuteAsync("DELETE FROM order_lines_cache WHERE order_id = ?", orderId);
             await db.ExecuteAsync("DELETE FROM orders_cache WHERE order_id = ?", orderId);
             Logger.Info($"🗑️ Заказ {orderId} удалён из локального кэша");
@@ -1252,7 +1257,6 @@ public class DatabaseHelper
             Logger.Error($"❌ Ошибка удаления заказа из кэша: {ex.Message}");
         }
     }
-
 
     // Вспомогательный класс для PRAGMA table_info
     public class TableInfo

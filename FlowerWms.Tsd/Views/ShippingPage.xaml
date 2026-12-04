@@ -3,164 +3,55 @@
                 xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
                 xmlns:views="clr-namespace:FlowerWms.Tsd.Views"
                 xmlns:viewmodel="clr-namespace:FlowerWms.Tsd.ViewModels"
+                xmlns:behaviors="clr-namespace:FlowerWms.Tsd.Views.Behaviors"
                 xmlns:models="clr-namespace:FlowerWms.Tsd.Models"
-                x:Name="PageRoot"
                 x:Class="FlowerWms.Tsd.Views.ShippingPage"
                 NavigationPage.HasNavigationBar="False"
                 x:DataType="viewmodel:ShippingViewModel"
                 Title="Отгрузка">
 
-    <Grid RowDefinitions="Auto, *">
+    <Grid x:Name="PageRoot" RowDefinitions="Auto, *">
 
-        <!-- Верхняя панель -->
-        <Grid Grid.Row="0" 
-              Padding="16,12" 
-              BackgroundColor="{StaticResource PrimaryColor}"
-              ColumnDefinitions="Auto, *, Auto">
-            
-            <Label Grid.Column="0" 
-                   Text="📤" 
-                   FontSize="22"
-                   TextColor="White"
-                   VerticalOptions="Center" />
-
-            <Label Grid.Column="1" 
-                   Text="Отгрузка" 
-                   TextColor="White" 
-                   FontSize="20" 
-                   FontAttributes="Bold"
-                   VerticalOptions="Center"
-                   Margin="12,0,0,0" />
-
-            <HorizontalStackLayout Grid.Column="2" Spacing="10" VerticalOptions="Center">
-                <Button Text="🔄"
-                        Command="{Binding RefreshFromServerCommand}"
-                        BackgroundColor="Transparent"
-                        TextColor="White"
-                        FontSize="18"
-                        Padding="4,0" />
-                <Label Text="{Binding ScannedCount, StringFormat='📦 {0}'}" 
-                       TextColor="White" 
-                       FontSize="14"
-                       FontAttributes="Bold"
-                       VerticalOptions="Center" />
-                <Label Text="{Binding IsOnline, Converter={StaticResource ConnectionIconConverter}}" 
-                       FontSize="18"
-                       VerticalOptions="Center" />
+        <Grid Grid.Row="0" Padding="16,12" BackgroundColor="{StaticResource PrimaryColor}" ColumnDefinitions="Auto, *, Auto">
+            <Label Grid.Column="0" Text="📤" FontSize="22" TextColor="White" VerticalOptions="Center" />
+            <Label Grid.Column="1" Text="Отгрузка" TextColor="White" FontSize="20" FontAttributes="Bold" VerticalOptions="Center" Margin="12,0,0,0" />
+            <HorizontalStackLayout Grid.Column="2" Spacing="8" VerticalOptions="Center">
+                <Button Text="🔄" Command="{Binding RefreshFromServerCommand}" BackgroundColor="Transparent" TextColor="White" FontSize="18" Padding="4,0" />
+                <Label Text="{Binding ScannedCount, StringFormat='📦 {0}'}" TextColor="White" FontSize="14" FontAttributes="Bold" VerticalOptions="Center" />
+                <Label Text="{Binding IsOnline, Converter={StaticResource ConnectionIconConverter}}" FontSize="18" VerticalOptions="Center" />
             </HorizontalStackLayout>
         </Grid>
 
-        <!-- Основной контент -->
-        <ScrollView Grid.Row="1" Padding="14">
-            <VerticalStackLayout Spacing="12">
+        <ScrollView Grid.Row="1" Padding="16">
+            <VerticalStackLayout Spacing="14">
 
-                <!-- Переключатель режимов отгрузки -->
-                <Frame Padding="4"
-                       CornerRadius="12"
-                       BackgroundColor="#EAEAEA"
-                       HasShadow="False">
+                <Frame Padding="4" CornerRadius="12" BackgroundColor="#EEEEEE" HasShadow="False">
                     <Grid ColumnDefinitions="*, *" ColumnSpacing="4">
-                        <Button Grid.Column="0"
-                                Text="📋 По заказу"
-                                Command="{Binding SwitchToPlannedModeCommand}"
-                                BackgroundColor="{Binding IsPlannedOrderMode, Converter={StaticResource ModeBackgroundConverter}}"
-                                TextColor="{Binding IsPlannedOrderMode, Converter={StaticResource ModeTextColorConverter}}"
-                                BorderColor="{Binding IsPlannedOrderMode, Converter={StaticResource ModeBorderConverter}}"
-                                BorderWidth="1"
-                                CornerRadius="10"
-                                FontSize="13"
-                                FontAttributes="Bold"
-                                Padding="6,8" />
-
-                        <Button Grid.Column="1"
-                                Text="⚡ С колес (без заказа)"
-                                Command="{Binding SwitchToQuickModeCommand}"
-                                BackgroundColor="{Binding IsQuickOrderMode, Converter={StaticResource ModeBackgroundConverter}}"
-                                TextColor="{Binding IsQuickOrderMode, Converter={StaticResource ModeTextColorConverter}}"
-                                BorderColor="{Binding IsQuickOrderMode, Converter={StaticResource ModeBorderConverter}}"
-                                BorderWidth="1"
-                                CornerRadius="10"
-                                FontSize="13"
-                                FontAttributes="Bold"
-                                Padding="6,8" />
+                        <Button Grid.Column="0" Text="📦 Обычная" Command="{Binding SwitchToRegularModeCommand}" BackgroundColor="{Binding IsRegularMode, Converter={StaticResource ModeBackgroundConverter}}" TextColor="{Binding IsRegularMode, Converter={StaticResource ModeTextColorConverter}}" BorderColor="{Binding IsRegularMode, Converter={StaticResource ModeBorderConverter}}" BorderWidth="1" CornerRadius="10" FontSize="14" FontAttributes="Bold" Padding="8,6" />
+                        <Button Grid.Column="1" Text="📋 По заказу" Command="{Binding SwitchToOrderModeCommand}" BackgroundColor="{Binding IsOrderMode, Converter={StaticResource ModeBackgroundConverter}}" TextColor="{Binding IsOrderMode, Converter={StaticResource ModeTextColorConverter}}" BorderColor="{Binding IsOrderMode, Converter={StaticResource ModeBorderConverter}}" BorderWidth="1" CornerRadius="10" FontSize="14" FontAttributes="Bold" Padding="8,6" />
                     </Grid>
                 </Frame>
 
-                <!-- РЕЖИМ 1: ВЫБОР ПЛАНОВОГО ЗАКАЗА -->
-                <Frame IsVisible="{Binding IsPlannedOrderMode}"
-                       Padding="12"
-                       CornerRadius="12"
-                       BackgroundColor="White"
-                       HasShadow="True">
+                <Frame IsVisible="{Binding IsOrderMode}" Padding="12" CornerRadius="12" BackgroundColor="White" HasShadow="True">
                     <VerticalStackLayout Spacing="8">
-                        <Label Text="Плановый заказ (Reserved):"
-                               FontSize="13"
-                               FontAttributes="Bold"
-                               TextColor="#333" />
-
-                        <Picker Title="Выберите заказ..."
-                                ItemsSource="{Binding AvailableOrders}"
-                                ItemDisplayBinding="{Binding DisplayTitle}"
-                                SelectedItem="{Binding SelectedOrder}"
-                                IsEnabled="{Binding CanSelectOrder}"
-                                TextColor="#111"
-                                TitleColor="Gray" />
-
-                        <Label Text="Для смены заказа очистите отсканированные коробки"
-                               FontSize="11"
-                               TextColor="Orange"
-                               IsVisible="{Binding CanSelectOrder, Converter={StaticResource InvertBooleanConverter}}" />
+                        <Label Text="Плановый заказ:" FontSize="13" FontAttributes="Bold" TextColor="#333" />
+                        <Picker Title="Выберите заказ..." ItemsSource="{Binding AvailableOrders}" ItemDisplayBinding="{Binding DisplayTitle}" SelectedItem="{Binding SelectedOrder}" IsEnabled="{Binding CanSelectOrder}" TextColor="#111" TitleColor="Gray" />
+                        <Label Text="Для смены заказа очистите отсканированные коробки" FontSize="11" TextColor="Orange" IsVisible="{Binding CanSelectOrder, Converter={StaticResource InvertBooleanConverter}}" />
                     </VerticalStackLayout>
                 </Frame>
 
-                <!-- РЕЖИМ 1: ЗАДАНИЕ ПО ПОЗИЦИЯМ (ПЛАН / ФАКТ) -->
-                <Frame IsVisible="{Binding ShowOrderLinesBlock}"
-                       Padding="12"
-                       CornerRadius="12"
-                       BackgroundColor="White"
-                       HasShadow="True">
+                <Frame IsVisible="{Binding ShowOrderLinesBlock}" Padding="12" CornerRadius="12" BackgroundColor="White" HasShadow="True">
                     <VerticalStackLayout Spacing="8">
-                        <Label Text="Задание по позициям (План / Факт):"
-                               FontSize="14"
-                               FontAttributes="Bold"
-                               TextColor="{StaticResource PrimaryColor}" />
-
+                        <Label Text="Задание по позициям (План / Факт):" FontSize="14" FontAttributes="Bold" TextColor="{StaticResource PrimaryColor}" />
                         <CollectionView ItemsSource="{Binding OrderLines}">
                             <CollectionView.ItemTemplate>
                                 <DataTemplate x:DataType="models:OrderLine">
-                                    <Frame Padding="10"
-                                           Margin="0,3"
-                                           CornerRadius="8"
-                                           BackgroundColor="#F8F9FA"
-                                           BorderColor="#E0E0E0"
-                                           HasShadow="False">
+                                    <Frame Padding="10" Margin="0,3" CornerRadius="8" BackgroundColor="#F8F9FA" BorderColor="#E0E0E0" HasShadow="False">
                                         <Grid ColumnDefinitions="*, Auto" RowDefinitions="Auto, Auto">
-                                            <Label Grid.Row="0" Grid.Column="0"
-                                                   Text="{Binding ProductName}"
-                                                   FontSize="13"
-                                                   FontAttributes="Bold"
-                                                   TextColor="#222" />
-
-                                            <Label Grid.Row="0" Grid.Column="1"
-                                                   Text="{Binding GradeDisplay}"
-                                                   FontSize="12"
-                                                   FontAttributes="Bold"
-                                                   TextColor="{StaticResource PrimaryColor}" />
-
-                                            <Label Grid.Row="1" Grid.Column="0"
-                                                   Text="{Binding ProgressText}"
-                                                   FontSize="13"
-                                                   FontAttributes="Bold"
-                                                   TextColor="#444"
-                                                   Margin="0,4,0,0" />
-
-                                            <Label Grid.Row="1" Grid.Column="1"
-                                                   Text="✅ Готово"
-                                                   FontSize="12"
-                                                   FontAttributes="Bold"
-                                                   TextColor="Green"
-                                                   IsVisible="{Binding IsCompleted}"
-                                                   Margin="0,4,0,0" />
+                                            <Label Grid.Row="0" Grid.Column="0" Text="{Binding ProductName}" FontSize="13" FontAttributes="Bold" TextColor="#222" />
+                                            <Label Grid.Row="0" Grid.Column="1" Text="{Binding GradeDisplay}" FontSize="12" FontAttributes="Bold" TextColor="{StaticResource PrimaryColor}" />
+                                            <Label Grid.Row="1" Grid.Column="0" Text="{Binding ProgressText}" FontSize="13" FontAttributes="Bold" TextColor="#444" Margin="0,4,0,0" />
+                                            <Label Grid.Row="1" Grid.Column="1" Text="✅ Готово" FontSize="12" FontAttributes="Bold" TextColor="Green" IsVisible="{Binding IsCompleted}" Margin="0,4,0,0" />
                                         </Grid>
                                     </Frame>
                                 </DataTemplate>
@@ -169,121 +60,160 @@
                     </VerticalStackLayout>
                 </Frame>
 
-                <!-- РЕЖИМ 2: ВЫБОР ПОЛУЧАТЕЛЯ («ЗАКАЗ С КОЛЕС») -->
-                <Frame IsVisible="{Binding IsQuickOrderMode}"
+				                <!-- ЗАРЕЗЕРВИРОВАННЫЕ КОРОБКИ ПО ЗАКАЗУ -->
+                <Frame IsVisible="{Binding ShowOrderBoxesBlock}"
                        Padding="12"
                        CornerRadius="12"
                        BackgroundColor="White"
                        HasShadow="True">
                     <VerticalStackLayout Spacing="8">
-                        <Label Text="Получатель (Контрагент):"
-                               FontSize="13"
+                        <Label Text="Зарезервированные коробки по заказу:"
+                               FontSize="14"
                                FontAttributes="Bold"
-                               TextColor="#333" />
+                               TextColor="{StaticResource PrimaryColor}" />
 
-                        <Picker Title="Выберите получателя..."
-                                ItemsSource="{Binding AvailableCustomers}"
-                                ItemDisplayBinding="{Binding DisplayName}"
-                                SelectedItem="{Binding SelectedCustomer}"
-                                TextColor="#111"
-                                TitleColor="Gray" />
+                        <CollectionView ItemsSource="{Binding OrderBoxes}">
+                            <CollectionView.ItemTemplate>
+                                <DataTemplate x:DataType="models:OrderBoxDto">
+                                    <Frame Padding="8"
+                                           Margin="0,2"
+                                           CornerRadius="8"
+                                           BackgroundColor="#F8F9FA"
+                                           BorderColor="#E0E0E0"
+                                           HasShadow="False">
+                                        <Grid ColumnDefinitions="*, Auto" RowDefinitions="Auto, Auto">
+                                            <Label Grid.Row="0" Grid.Column="0"
+                                                   FontSize="13"
+                                                   FontAttributes="Bold"
+                                                   TextColor="#222">
+                                                <Label.Text>
+                                                    <MultiBinding StringFormat="Кор. #{0} · {1}">
+                                                        <Binding Path="BoxNumber" />
+                                                        <Binding Path="ProductName" />
+                                                    </MultiBinding>
+                                                </Label.Text>
+                                            </Label>
 
-                        <Entry Placeholder="Комментарий к отгрузке (необязательно)"
-                               Text="{Binding QuickOrderComment}"
-                               FontSize="13"
-                               TextColor="#222" />
+                                            <Label Grid.Row="0" Grid.Column="1"
+                                                   Text="{Binding LocationCode}"
+                                                   FontSize="12"
+                                                   TextColor="Gray" />
+
+                                            <Label Grid.Row="1" Grid.Column="0"
+                                                   Text="{Binding QuantityDisplay}"
+                                                   FontSize="12"
+                                                   TextColor="#444"
+                                                   Margin="0,2,0,0" />
+
+                                            <Label Grid.Row="1" Grid.Column="1"
+                                                   Text="✅ Отсканирована"
+                                                   FontSize="12"
+                                                   FontAttributes="Bold"
+                                                   TextColor="Green"
+                                                   IsVisible="{Binding IsScanned}"
+                                                   Margin="0,2,0,0" />
+                                        </Grid>
+                                    </Frame>
+                                </DataTemplate>
+                            </CollectionView.ItemTemplate>
+                        </CollectionView>
                     </VerticalStackLayout>
                 </Frame>
 
-                <!-- Статус сканирования -->
-                <Frame Padding="14" 
-                       CornerRadius="12" 
-                       BackgroundColor="{Binding ScanStatusText, Converter={StaticResource ScanStatusBackgroundConverter}}"
-                       BorderColor="{Binding ScanStatusColor}">
-                    <Grid ColumnDefinitions="34, *">
-                        <Label Grid.Column="0" 
-                               Text="{Binding ScanStatusIcon}" 
-                               FontSize="22"
-                               HorizontalOptions="Center"
-                               VerticalOptions="Center" />
-                        <VerticalStackLayout Grid.Column="1" Padding="8,0,0,0" Spacing="3">
-                            <Label Text="{Binding ScanStatusText}" 
-                                   FontSize="15" 
-                                   FontAttributes="Bold" 
-                                   TextColor="{Binding ScanStatusColor}" />
-                            <Label Text="{Binding ErrorMessage}" 
-                                   FontSize="13" 
-                                   TextColor="Red"
-                                   IsVisible="{Binding HasError}" />
+                <Frame IsVisible="{Binding IsRegularMode}" Padding="12" CornerRadius="12" BackgroundColor="White" HasShadow="True">
+                    <VerticalStackLayout Spacing="6">
+                        <Label Text="Получатель (необязательно):" FontSize="13" FontAttributes="Bold" TextColor="#333" />
+                        <Picker Title="Выберите получателя" ItemsSource="{Binding AvailableCustomers}" ItemDisplayBinding="{Binding DisplayName}" SelectedItem="{Binding SelectedCustomer}" TextColor="#111" TitleColor="Gray" />
+                    </VerticalStackLayout>
+                </Frame>
+                <Frame Padding="16" CornerRadius="12" BackgroundColor="{Binding ScanStatusText, Converter={StaticResource ScanStatusBackgroundConverter}}" BorderColor="{Binding ScanStatusColor}">
+                    <Grid ColumnDefinitions="36, *">
+                        <Label Grid.Column="0" Text="{Binding ScanStatusIcon}" FontSize="24" HorizontalOptions="Center" VerticalOptions="Center" />
+                        <VerticalStackLayout Grid.Column="1" Padding="8,0,0,0" Spacing="4">
+                            <Label Text="{Binding ScanStatusText}" FontSize="16" FontAttributes="Bold" TextColor="{Binding ScanStatusColor}" />
+                            <Label Text="{Binding BoxInfoText}" FontSize="14" TextColor="Gray" IsVisible="{Binding IsBoxScanned}" />
+                            <Label Text="{Binding ErrorMessage}" FontSize="14" TextColor="Red" IsVisible="{Binding HasError}" />
                         </VerticalStackLayout>
                     </Grid>
                 </Frame>
 
-                <!-- Список отсканированных коробок -->
+                <Frame IsVisible="{Binding IsRegularMode}" Padding="16" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                    <Frame.Triggers>
+                        <DataTrigger TargetType="Frame" Binding="{Binding IsBoxScanned}" Value="False">
+                            <Setter Property="IsVisible" Value="False" />
+                        </DataTrigger>
+                    </Frame.Triggers>
+                    <VerticalStackLayout Spacing="4">
+                        <Label Text="{Binding BoxInfoText}" FontSize="14" TextColor="#333" />
+                        <HorizontalStackLayout Spacing="8">
+                            <Label Text="№" FontAttributes="Bold" FontSize="14" />
+                            <Label Text="{Binding BoxNumberDisplay}" FontAttributes="Bold" FontSize="14" TextColor="{StaticResource PrimaryColor}" />
+                            <Label Text="·" TextColor="Gray" />
+                            <Label Text="Доступно:" FontSize="13" TextColor="Gray" />
+                            <Label Text="{Binding MaxQuantity, StringFormat='{0} шт.'}" FontSize="13" FontAttributes="Bold" TextColor="{StaticResource PrimaryColor}" />
+                        </HorizontalStackLayout>
+                        <Label Text="{Binding AvailabilityWarning}" FontSize="12" TextColor="Orange" IsVisible="{Binding HasAvailabilityWarning}" />
+                    </VerticalStackLayout>
+                </Frame>
+
+                <VerticalStackLayout IsVisible="{Binding IsBoxScanned}" Spacing="8">
+                    <Frame IsVisible="{Binding CanPartialShip}" Padding="4" CornerRadius="12" BackgroundColor="#EEEEEE" HasShadow="False">
+                        <Grid ColumnDefinitions="*, *" ColumnSpacing="4">
+                            <Button Grid.Column="0" Text="📦 Полная" Command="{Binding SetFullShipmentCommand}" BackgroundColor="{Binding IsFullShipmentMode, Converter={StaticResource ModeBackgroundConverter}}" TextColor="{Binding IsFullShipmentMode, Converter={StaticResource ModeTextColorConverter}}" BorderColor="{Binding IsFullShipmentMode, Converter={StaticResource ModeBorderConverter}}" BorderWidth="1" CornerRadius="10" FontSize="14" FontAttributes="Bold" Padding="8,6" />
+                            <Button Grid.Column="1" Text="✂️ Частичная" Command="{Binding SetPartialShipmentCommand}" BackgroundColor="{Binding IsPartialShipmentMode, Converter={StaticResource ModeBackgroundConverter}}" TextColor="{Binding IsPartialShipmentMode, Converter={StaticResource ModeTextColorConverter}}" BorderColor="{Binding IsPartialShipmentMode, Converter={StaticResource ModeBorderConverter}}" BorderWidth="1" CornerRadius="10" FontSize="14" FontAttributes="Bold" Padding="8,6" />
+                        </Grid>
+                    </Frame>
+
+                    <Label Text="{Binding ShipModeDescription}" FontSize="12" TextColor="Gray" HorizontalOptions="Center" IsVisible="{Binding CanPartialShip}" />
+
+                    <Frame IsVisible="{Binding IsPartialShipmentMode}" Padding="12" CornerRadius="10" BackgroundColor="#F8F8F8" HasShadow="False">
+                        <VerticalStackLayout Spacing="8">
+                            <Label Text="Количество для отгрузки:" FontSize="14" FontAttributes="Bold" HorizontalOptions="Center" />
+                            <Grid ColumnDefinitions="Auto, *, Auto" ColumnSpacing="12">
+                                <Button Grid.Column="0" Text="−" Command="{Binding DecreaseQuantityCommand}" BackgroundColor="#FF5722" TextColor="White" WidthRequest="48" HeightRequest="48" FontSize="20" CornerRadius="24" Padding="0" />
+                                <Entry Grid.Column="1" x:Name="QuantityEntry" Text="{Binding ShipQuantityDisplay}" Completed="OnQuantityEntryCompleted" Keyboard="Numeric" HorizontalTextAlignment="Center" FontSize="28" FontAttributes="Bold" TextColor="{StaticResource PrimaryColor}" BackgroundColor="White" Placeholder="0" PlaceholderColor="LightGray" MaxLength="6">
+                                    <Entry.Behaviors>
+                                        <behaviors:NumericValidationBehavior />
+                                    </Entry.Behaviors>
+                                </Entry>
+                                <Button Grid.Column="2" Text="+" Command="{Binding IncreaseQuantityCommand}" BackgroundColor="#4CAF50" TextColor="White" WidthRequest="48" HeightRequest="48" FontSize="20" CornerRadius="24" Padding="0" />
+                            </Grid>
+                            <Label Text="{Binding MaxQuantity, StringFormat='Макс: {0} шт.'}" FontSize="12" TextColor="Gray" HorizontalOptions="Center" />
+                            <Label Text="⚠️ Количество превышает доступное!" FontSize="12" TextColor="Red" HorizontalOptions="Center" IsVisible="{Binding IsQuantityExceeded}" />
+                        </VerticalStackLayout>
+                    </Frame>
+                </VerticalStackLayout>
+
                 <Frame Padding="0" CornerRadius="12" HasShadow="True" BackgroundColor="White">
                     <Grid RowDefinitions="Auto, Auto">
-                        <Frame Grid.Row="0" 
-                               Padding="14,10" 
-                               BackgroundColor="{StaticResource PrimaryColor}"
-                               CornerRadius="12"
-                               HasShadow="False">
+                        <Frame Grid.Row="0" Padding="16,12" BackgroundColor="{StaticResource PrimaryColor}" CornerRadius="12" HasShadow="False">
                             <Frame.GestureRecognizers>
                                 <TapGestureRecognizer Command="{Binding ToggleBoxListCommand}" />
                             </Frame.GestureRecognizers>
                             <Grid ColumnDefinitions="*, Auto">
-                                <Label Grid.Column="0" 
-                                       Text="📦 Отсканированные коробки" 
-                                       TextColor="White" 
-                                       FontSize="15" 
-                                       FontAttributes="Bold" />
+                                <Label Grid.Column="0" Text="📦 Отсканированные коробки" TextColor="White" FontSize="16" FontAttributes="Bold" />
                                 <HorizontalStackLayout Grid.Column="1" Spacing="8">
-                                    <Label Text="{Binding ScannedCount, StringFormat='{0} кор.'}" 
-                                           TextColor="White" 
-                                           FontSize="13" />
-                                    <Label Text="{Binding TotalScannedPieces, StringFormat='({0} шт.)'}" 
-                                           TextColor="White" 
-                                           FontSize="13" />
-                                    <Label Text="{Binding IsBoxListExpanded, Converter={StaticResource ExpandIconConverter}}" 
-                                           TextColor="White" 
-                                           FontSize="15" />
+                                    <Label Text="{Binding ScannedCount, StringFormat='{0} кор.'}" TextColor="White" FontSize="14" />
+                                    <Label Text="{Binding IsBoxListExpanded, Converter={StaticResource ExpandIconConverter}}" TextColor="White" FontSize="16" />
                                 </HorizontalStackLayout>
                             </Grid>
                         </Frame>
 
-                        <CollectionView Grid.Row="1"
-                                        IsVisible="{Binding IsBoxListExpanded}"
-                                        ItemsSource="{Binding ScannedBoxes}">
+                        <CollectionView Grid.Row="1" IsVisible="{Binding IsBoxListExpanded}" ItemsSource="{Binding ScannedBoxes}">
                             <CollectionView.ItemTemplate>
                                 <DataTemplate x:DataType="models:Box">
-                                    <Grid Padding="10,6" ColumnDefinitions="Auto, *, Auto">
-                                        <Label Grid.Column="0" 
-                                               Text="📦" 
-                                               FontSize="16"
-                                               VerticalOptions="Center" />
+                                    <Grid Padding="8,4" Margin="8,0" ColumnDefinitions="Auto, *, Auto">
+                                        <Label Grid.Column="0" Text="📦" FontSize="16" VerticalOptions="Center" />
                                         <VerticalStackLayout Grid.Column="1" Padding="8,0">
-                                            <Label Text="{Binding BoxNumber, StringFormat='Коробка #{0}'}" 
-                                                   FontSize="14" 
-                                                   FontAttributes="Bold" />
-                                            <Label Text="{Binding ProductName}" 
-                                                   FontSize="12" 
-                                                   TextColor="Gray" />
+                                            <Label Text="{Binding BoxNumber, StringFormat='Коробка #{0}'}" FontSize="14" FontAttributes="Bold" />
+                                            <Label Text="{Binding ProductName}" FontSize="12" TextColor="Gray" />
                                             <HorizontalStackLayout Spacing="8">
-                                                <Label Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}" 
-                                                       FontSize="11" 
-                                                       TextColor="Gray" />
-                                                <Label Text="{Binding Grade}" 
-                                                       FontSize="11" 
-                                                       TextColor="Gray" />
+                                                <Label Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}" FontSize="11" TextColor="Gray" />
+                                                <Label Text="{Binding Grade}" FontSize="11" TextColor="Gray" />
+                                                <Label Text="{Binding Status, Converter={StaticResource StatusDisplayConverter}}" FontSize="11" TextColor="{Binding Status, Converter={StaticResource StatusColorConverter}}" />
                                             </HorizontalStackLayout>
                                         </VerticalStackLayout>
-                                        <Button Grid.Column="2"
-                                                Text="✕"
-                                                Command="{Binding BindingContext.RemoveBoxCommand, Source={x:Reference PageRoot}}"
-                                                CommandParameter="{Binding .}"
-                                                BackgroundColor="Transparent"
-                                                TextColor="Red"
-                                                FontSize="18"
-                                                Padding="8,0" />
+                                        <Button Grid.Column="2" Text="✕" Command="{Binding BindingContext.RemoveBoxCommand, Source={x:Reference PageRoot}}" CommandParameter="{Binding .}" BackgroundColor="Transparent" TextColor="Red" FontSize="18" Padding="8,0" />
                                     </Grid>
                                 </DataTemplate>
                             </CollectionView.ItemTemplate>
@@ -291,23 +221,9 @@
                     </Grid>
                 </Frame>
 
-                <!-- Кнопка завершения отгрузки -->
-                <Button Text="{Binding ConfirmButtonText}" 
-                        Command="{Binding ConfirmOperationCommand}"
-                        IsEnabled="{Binding ScannedBoxes.Count, Converter={StaticResource GreaterThanZeroConverter}}"
-                        Style="{StaticResource PrimaryButton}" />
-
-                <!-- Индикатор работы -->
-                <ActivityIndicator IsRunning="{Binding IsLoading}" 
-                                   Color="{StaticResource PrimaryColor}" 
-                                   HorizontalOptions="Center" />
-
-                <!-- Индикатор офлайн-режима -->
-                <Label Text="📴 Офлайн-режим: отгрузка сохранится в очередь" 
-                       FontSize="11" 
-                       TextColor="Orange"
-                       HorizontalOptions="Center"
-                       IsVisible="{Binding IsOnline, Converter={StaticResource InvertBooleanConverter}}" />
+                <Button Text="{Binding ConfirmButtonText}" Command="{Binding ConfirmOperationCommand}" IsEnabled="{Binding ScannedBoxes.Count, Converter={StaticResource GreaterThanZeroConverter}}" Style="{StaticResource PrimaryButton}" />
+                <ActivityIndicator IsRunning="{Binding IsLoading}" Color="{StaticResource PrimaryColor}" HorizontalOptions="Center" />
+                <Label Text="📴 Офлайн-режим" FontSize="11" TextColor="Orange" HorizontalOptions="Center" IsVisible="{Binding IsOnline, Converter={StaticResource InvertBooleanConverter}}" />
 
             </VerticalStackLayout>
         </ScrollView>

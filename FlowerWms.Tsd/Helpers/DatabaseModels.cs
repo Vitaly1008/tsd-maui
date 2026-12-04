@@ -162,3 +162,23 @@ public class OrderLineCache
     public int planned_quantity { get; set; }
     public int reserved_quantity { get; set; }
 }
+
+// Модель для кэша зарезервированных под заказ коробок
+[Table("order_boxes_cache")]
+public class OrderBoxCache
+{
+    [PrimaryKey]
+    public string box_id { get; set; } = string.Empty;
+
+    [Indexed]
+    public string order_id { get; set; } = string.Empty;
+
+    public string barcode { get; set; } = string.Empty;
+    public int box_number { get; set; }
+    public string product_name { get; set; } = string.Empty;
+    public string grade { get; set; } = "Premium";
+    public int quantity { get; set; }
+    public int reserved_quantity { get; set; }
+    public string location_code { get; set; } = string.Empty;
+}
+

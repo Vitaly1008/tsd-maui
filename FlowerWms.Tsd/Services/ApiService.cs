@@ -1252,8 +1252,8 @@ public class ApiService
         try
         {
             var client = await GetHttpClient();
-            // Status = 1 (Reserved)
-            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Orders}?status=1");
+            // Status = 2 (Reserved)
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Orders}?status=2");
             if (!response.IsSuccessStatusCode)
             {
                 Logger.Warning($"⚠️ GetReservedOrders вернул {(int)response.StatusCode}");
