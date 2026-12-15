@@ -82,7 +82,6 @@ public abstract partial class BaseScannerViewModel : ObservableObject, IDisposab
 
         ScannedBoxes = new ObservableCollection<Box>();
     }
-
     // ✅ ИНИЦИАЛИЗАЦИЯ С ПЕРЕДАЧЕЙ BARCODESERVICE
     public virtual async Task Initialize(IBarcodeService? barcodeService = null)
     {
@@ -101,10 +100,17 @@ public abstract partial class BaseScannerViewModel : ObservableObject, IDisposab
             SetStatus("Сканер готов", "📷", Colors.Gray);
         }
         
-        IsOnline = await _syncService.CheckInternetManual();
         _isInitialized = true;
-        
+
+        // Сначала мгновенно загружаем данные из локальной SQLite БД
         await OnInitialized();
+
+        // Проверку доступности сервера выполняем в фоне, не блокируя UI на 30 сек
+        _ = Task.Run(async () =>
+        {
+            var online = await _syncService.CheckInternetManual();
+            MainThread.BeginInvokeOnMainThread(() => IsOnline = online);
+        });
     }
 
     protected virtual Task OnInitialized()

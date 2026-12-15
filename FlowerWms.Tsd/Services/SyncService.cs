@@ -64,13 +64,34 @@ public class SyncService
 
                 // ✅ Читаем pending-транзакции ПОСЛЕ получения коробок
                 var pendingTransactions = await _offlineService.GetUnsyncedTransactions();
-                var localChangedBarcodes = new HashSet<string>();
+                var localChangedBarcodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 foreach (var tx in pendingTransactions)
                 {
                     if (tx.operation_type == "Shipping" || tx.operation_type == "Receiving")
                     {
                         localChangedBarcodes.Add(tx.barcode);
+                    }
+                    else if (tx.operation_type == "OrderShipment")
+                    {
+                        try
+                        {
+                            using var doc = System.Text.Json.JsonDocument.Parse(tx.payload);
+                            if (doc.RootElement.TryGetProperty("scannedBarcodes", out var arr) &&
+                                arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                            {
+                                foreach (var item in arr.EnumerateArray())
+                                {
+                                    var bc = item.GetString();
+                                    if (!string.IsNullOrWhiteSpace(bc))
+                                        localChangedBarcodes.Add(bc);
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.Warning($"⚠️ Не удалось извлечь штрихкоды из OrderShipment {tx.transaction_id}: {ex.Message}");
+                        }
                     }
                 }
 
@@ -325,7 +346,7 @@ public class SyncService
         }
     }
 
-    public async Task SyncCustomersAndOrders()
+       public async Task SyncCustomersAndOrders()
     {
         try
         {
@@ -338,9 +359,29 @@ public class SyncService
             var orders = await _apiService.GetReservedOrders();
             if (orders != null)
             {
-                var orderCaches = orders.Select(o => o.ToCache()).ToList();
-                var lineCaches = orders.SelectMany(o => o.Lines.Select(l => l.ToCache())).ToList();
-                var boxCaches = orders.SelectMany(o => o.Boxes.Select(b => b.ToCache(o.Id))).ToList();
+                // Не восстанавливаем в кэш заказы, которые уже отгружены офлайн и ждут в Queue
+                var pendingTxs = await _offlineService.GetUnsyncedTransactions();
+                var pendingOrderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var tx in pendingTxs.Where(t => t.operation_type == "OrderShipment"))
+                {
+                    try
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(tx.payload);
+                        if (doc.RootElement.TryGetProperty("orderId", out var oid))
+                        {
+                            var idStr = oid.GetString();
+                            if (!string.IsNullOrWhiteSpace(idStr))
+                                pendingOrderIds.Add(idStr);
+                        }
+                    }
+                    catch { }
+                }
+
+                var filteredOrders = orders.Where(o => !pendingOrderIds.Contains(o.Id)).ToList();
+
+                var orderCaches = filteredOrders.Select(o => o.ToCache()).ToList();
+                var lineCaches = filteredOrders.SelectMany(o => o.Lines.Select(l => l.ToCache())).ToList();
+                var boxCaches = filteredOrders.SelectMany(o => o.Boxes.Select(b => b.ToCache(o.Id))).ToList();
                 await _dbHelper.SyncReservedOrders(orderCaches, lineCaches, boxCaches);
                 Logger.Info($"Синхронизировано активных заказов с сервера: {orderCaches.Count}, коробок: {boxCaches.Count}");
             }

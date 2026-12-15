@@ -1258,6 +1258,27 @@ public class DatabaseHelper
         }
     }
 
+	public async Task RestoreOrderToCache(
+        OrderCache order,
+        List<OrderLineCache> lines,
+        List<OrderBoxCache> boxes)
+    {
+        try
+        {
+            var db = await GetDatabaseAsync();
+            await db.InsertOrReplaceAsync(order);
+            if (lines.Count > 0)
+                await db.InsertAllAsync(lines, "OR REPLACE");
+            if (boxes.Count > 0)
+                await db.InsertAllAsync(boxes, "OR REPLACE");
+            Logger.Info($"♻️ Заказ {order.number} восстановлен в локальный кэш");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка восстановления заказа в кэш: {ex.Message}");
+        }
+    }
+
     // Вспомогательный класс для PRAGMA table_info
     public class TableInfo
     {

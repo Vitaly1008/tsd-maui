@@ -46,7 +46,12 @@ public partial class ShippingViewModel : BaseOperationViewModel
 
     // ===== ПЛАНОВЫЕ ЗАКАЗЫ (RESERVED) =====
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAvailableOrders))]
+    [NotifyPropertyChangedFor(nameof(HasNoAvailableOrders))]
     private ObservableCollection<Order> _availableOrders = new();
+
+    public bool HasAvailableOrders => AvailableOrders.Count > 0;
+    public bool HasNoAvailableOrders => AvailableOrders.Count == 0;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedOrder))]
@@ -139,6 +144,9 @@ public partial class ShippingViewModel : BaseOperationViewModel
 
             var cachedOrders = await _dbHelper.GetReservedOrdersWithLines();
             AvailableOrders = new ObservableCollection<Order>(cachedOrders);
+            OnPropertyChanged(nameof(HasAvailableOrders));
+            OnPropertyChanged(nameof(HasNoAvailableOrders));
+			
         }
         catch (Exception ex)
         {
@@ -186,12 +194,19 @@ public partial class ShippingViewModel : BaseOperationViewModel
                 "Список отсканированных коробок будет очищен. Продолжить?",
                 "Да", "Нет");
             if (confirm != true) return;
+
+            foreach (var box in ScannedBoxes.ToList())
+            {
+                await RemoveBoxCommand.ExecuteAsync(box);
+            }
             ClearSession();
         }
 
         IsOrderMode = false;
         SelectedOrder = null;
         OrderLines.Clear();
+        OrderBoxes.Clear();
+        OnPropertyChanged(nameof(ShowOrderBoxesBlock));
         OnPropertyChanged(nameof(CanSelectOrder));
         SetStatus("Обычная отгрузка (без заказа)", "📦", Colors.Gray);
     }
@@ -208,6 +223,11 @@ public partial class ShippingViewModel : BaseOperationViewModel
                 "Список отсканированных коробок будет очищен. Продолжить?",
                 "Да", "Нет");
             if (confirm != true) return;
+
+            foreach (var box in ScannedBoxes.ToList())
+            {
+                await RemoveBoxCommand.ExecuteAsync(box);
+            }
             ClearSession();
         }
 
@@ -216,6 +236,11 @@ public partial class ShippingViewModel : BaseOperationViewModel
         IsPartialShipmentMode = false;
         IsFullShipmentMode = true;
         OnPropertyChanged(nameof(CanSelectOrder));
+
+        if (AvailableOrders.Count == 0)
+        {
+            await LoadCachedDirectoriesAsync();
+        }
 
         if (AvailableOrders.Count == 0)
         {
@@ -276,23 +301,32 @@ public partial class ShippingViewModel : BaseOperationViewModel
         if (IsLoading) return;
         IsLoading = true;
 
+        async Task NotifyScanErrorAsync(string message)
+        {
+            SetError(message);
+            if (Application.Current?.Windows[0]?.Page is Page page)
+            {
+                await page.DisplayAlertAsync("Ошибка сканирования", message, "OK");
+            }
+        }
+
         try
         {
             if (IsOrderMode && SelectedOrder == null)
             {
-                SetError("Сначала выберите плановый заказ из списка");
+                await NotifyScanErrorAsync("Сначала выберите плановый заказ из списка");
                 return;
             }
 
             if (ScannedBoxes.Any(b => b.Barcode == barcode))
             {
-                SetError("Коробка уже отсканирована в этой сессии");
+                await NotifyScanErrorAsync("Коробка уже отсканирована в этой сессии");
                 return;
             }
 
             if (!TryParseBoxBarcode(barcode, out var ean13, out _, out _, out _, out var boxNumber))
             {
-                SetError("Некорректный формат штрихкода");
+                await NotifyScanErrorAsync("Некорректный формат штрихкода");
                 return;
             }
 
@@ -300,7 +334,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
             var cachedBox = await _dbHelper.GetActiveBoxByBarcode(barcode);
             if (cachedBox == null)
             {
-                SetError($"Коробка #{boxNumber} не найдена в локальной БД");
+                await NotifyScanErrorAsync($"Коробка #{boxNumber} не найдена в локальной БД");
                 return;
             }
 
@@ -310,7 +344,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
             // 3.3.2. Проверка статуса
             if (box.Status == BoxStatus.Draft)
             {
-                SetError($"Коробка #{boxNumber} не активирована (Draft)");
+                await NotifyScanErrorAsync($"Коробка #{boxNumber} не активирована (Draft)");
                 return;
             }
 
@@ -318,7 +352,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
                 box.Status == BoxStatus.Empty ||
                 box.Status == BoxStatus.Discarded)
             {
-                SetError($"Коробка #{boxNumber} не найдена");
+                await NotifyScanErrorAsync($"Коробка #{boxNumber} уже списана или отгружена");
                 return;
             }
 
@@ -326,7 +360,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
             int availableQuantity = box.CurrentQuantity;
             if (availableQuantity <= 0)
             {
-                SetError($"Коробка #{boxNumber} пуста (остаток: 0)");
+                await NotifyScanErrorAsync($"Коробка #{boxNumber} пуста (остаток: 0)");
                 return;
             }
 
@@ -335,25 +369,27 @@ public partial class ShippingViewModel : BaseOperationViewModel
                 box.ProductName = await GetProductName(box.ProductEan13);
             }
 
-			// ===== ПРОВЕРКИ ДЛЯ РЕЖИМА "ПО ЗАКАЗУ" =====
+            // ===== ПРОВЕРКИ ДЛЯ РЕЖИМА "ПО ЗАКАЗУ" =====
             if (IsOrderMode && SelectedOrder != null)
             {
                 // Блокируем коробки, зарезервированные под ДРУГОЙ заказ
                 if (!string.IsNullOrWhiteSpace(box.OrderId) &&
                     !string.Equals(box.OrderId, SelectedOrder.Id, StringComparison.OrdinalIgnoreCase))
                 {
-                    SetError($"Коробка #{boxNumber} зарезервирована под другой заказ!");
+                    await NotifyScanErrorAsync($"Коробка #{boxNumber} зарезервирована под другой заказ!");
                     return;
                 }
 
-                // Если в вебе к заказу привязаны конкретные коробки — проверяем, что отсканирована одна из них
+                // Если в заказе есть привязанные коробки — сначала требуем отсканировать их.
+                // Когда все привязанные коробки уже отсканированы, разрешаем добивать заказ свободными коробками.
                 var reservedOrderBox = OrderBoxes.FirstOrDefault(ob =>
                     string.Equals(ob.Barcode, box.Barcode, StringComparison.OrdinalIgnoreCase));
 
-                if (OrderBoxes.Count > 0 && reservedOrderBox == null)
+                var unScannedReservedBoxes = OrderBoxes.Where(b => !b.IsScanned).ToList();
+                if (unScannedReservedBoxes.Count > 0 && reservedOrderBox == null)
                 {
-                    var expectedNumbers = string.Join(", ", OrderBoxes.Where(b => !b.IsScanned).Select(b => $"#{b.BoxNumber}"));
-                    SetError($"Коробка #{boxNumber} не привязана к заказу {SelectedOrder.Number}. Ожидаются: {expectedNumbers}");
+                    var expectedNumbers = string.Join(", ", unScannedReservedBoxes.Select(b => $"#{b.BoxNumber}"));
+                    await NotifyScanErrorAsync($"Сначала отсканируйте зарезервированные коробки заказа {SelectedOrder.Number}: {expectedNumbers}");
                     return;
                 }
 
@@ -365,20 +401,39 @@ public partial class ShippingViewModel : BaseOperationViewModel
 
                 if (matchingLine == null)
                 {
-                    SetError($"Товар «{box.ProductName}» (сорт {box.Grade}) отсутствует в заказе {SelectedOrder.Number}");
+                    await NotifyScanErrorAsync($"Товар «{box.ProductName}» (сорт {box.Grade}) отсутствует в заказе {SelectedOrder.Number}");
                     return;
                 }
 
                 int remainingPlan = matchingLine.PlannedQuantity - matchingLine.ScannedQuantity;
                 if (remainingPlan <= 0)
                 {
-                    SetError($"Позиция «{matchingLine.ProductName}» ({matchingLine.GradeDisplay}) уже полностью собрана ({matchingLine.PlannedQuantity} шт.)!");
+                    await NotifyScanErrorAsync($"Позиция «{matchingLine.ProductName}» ({matchingLine.GradeDisplay}) уже полностью собрана ({matchingLine.PlannedQuantity} шт.)!");
                     return;
                 }
 
                 int qtyToTake = reservedOrderBox != null
-                    ? Math.Min(reservedOrderBox.EffectiveQuantity, remainingPlan)
-                    : Math.Min(box.CurrentQuantity, remainingPlan);
+                    ? reservedOrderBox.EffectiveQuantity
+                    : box.CurrentQuantity;
+
+                // Если в коробке больше, чем осталось добрать по заказу — предлагаем частичную отгрузку из коробки
+                if (qtyToTake > remainingPlan)
+                {
+                    int leftInBox = box.CurrentQuantity - remainingPlan;
+                    var takePartial = await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+                        "Частичный отбор из коробки",
+                        $"По позиции «{matchingLine.ProductName}» ({matchingLine.GradeDisplay}) осталось собрать {remainingPlan} шт. (в коробке #{boxNumber} — {box.CurrentQuantity} шт.).\n\nВзять {remainingPlan} шт. в заказ и оставить {leftInBox} шт. в коробке на складе?",
+                        $"Взять {remainingPlan} шт.",
+                        "Отмена");
+
+                    if (takePartial != true)
+                    {
+                        SetWarning($"Отбор из коробки #{boxNumber} отменён", "⚠️", Colors.Orange);
+                        return;
+                    }
+
+                    qtyToTake = remainingPlan;
+                }
 
                 // Сохраняем фактическое списываемое количество в объект сессии для корректного подсчёта
                 box.CurrentQuantity = qtyToTake;
@@ -392,18 +447,32 @@ public partial class ShippingViewModel : BaseOperationViewModel
 
                 AddBoxToList(box);
                 RecalculateTotals();
+
+                if (qtyToTake < availableQuantity)
+                {
+                    SetSuccess($"Коробка #{boxNumber}: взято {qtyToTake} из {availableQuantity} шт. (остаток {availableQuantity - qtyToTake} шт.)");
+                }
+                else
+                {
+                    SetSuccess($"Коробка #{boxNumber} ({qtyToTake} шт.) добавлена в заказ");
+                }
                 return;
             }
+
             // ===== ПРОВЕРКИ ДЛЯ ОБЫЧНОЙ ОТГРУЗКИ (АЛГОРИТМ П. 3) =====
-            if (box.Status == BoxStatus.Reserved)
+            if (box.Status == BoxStatus.Reserved || !string.IsNullOrWhiteSpace(box.OrderId))
             {
-                SetWarning($"Коробка #{boxNumber} зарезервирована", "⚠️", Colors.Orange);
+                SetWarning($"Внимание! Коробка #{boxNumber} зарезервирована под заказ!", "⚠️", Colors.Orange);
             }
-            var pendingCount = await _syncQueueService.GetPendingCount();
-            if (pendingCount > 0 && box.Status != BoxStatus.Reserved)
+            else
             {
-                SetWarning($"Есть несинхронизированные операции ({pendingCount}). Данные могут быть неактуальны.", "⚠️", Colors.Orange);
+                var pendingCount = await _syncQueueService.GetPendingCount();
+                if (pendingCount > 0)
+                {
+                    SetWarning($"Есть несинхронизированные операции ({pendingCount}). Данные могут быть неактуальны.", "⚠️", Colors.Orange);
+                }
             }
+
             _currentSelectedBox = box;
             MaxQuantity = availableQuantity;
             BoxNumberDisplay = box.BoxNumber.ToString();
@@ -413,7 +482,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
         }
         catch (Exception ex)
         {
-            SetError($"Ошибка: {ex.Message}");
+            await NotifyScanErrorAsync($"Ошибка: {ex.Message}");
             Logger.Error($"Ошибка сканирования: {ex.Message}");
         }
         finally
@@ -421,6 +490,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
             IsLoading = false;
         }
     }
+	
     private void UpdateModes()
     {
         if (IsOrderMode)
@@ -564,7 +634,8 @@ public partial class ShippingViewModel : BaseOperationViewModel
     // ============================================================
     // 1. ОБЫЧНАЯ ОТГРУЗКА (СТРОГО ПО АЛГОРИТМУ П. 3.5 – 3.10)
     // ============================================================
-    private async Task ConfirmRegularShipmentAsync()
+    
+	private async Task ConfirmRegularShipmentAsync()
     {
         if (IsPartialShipmentMode && ShipQuantity <= 0)
         {
@@ -584,6 +655,23 @@ public partial class ShippingViewModel : BaseOperationViewModel
             );
             return;
         }
+
+        var reservedBoxes = ScannedBoxes
+            .Where(b => b.Status == BoxStatus.Reserved || !string.IsNullOrWhiteSpace(b.OrderId))
+            .ToList();
+
+        if (reservedBoxes.Count > 0)
+        {
+            var reservedList = string.Join(", ", reservedBoxes.Select(b => $"#{b.BoxNumber}"));
+            var confirmReserved = await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+                "⚠️ Коробка в резерве под заказ",
+                $"Коробки {reservedList} зарезервированы под плановый заказ!\n\nВы уверены, что хотите отгрузить их в обычном режиме без заказа?",
+                "Да, отгрузить",
+                "Отмена");
+
+            if (confirmReserved != true) return;
+        }
+
         IsLoading = true;
         bool operationSucceeded = false;
         var boxes = ScannedBoxes.ToList();
@@ -671,6 +759,7 @@ public partial class ShippingViewModel : BaseOperationViewModel
             OnOperationCompleted();
         }
     }
+	
     private async Task SaveLocalShipment(
     Box box,
     int quantityToShip,
@@ -781,68 +870,112 @@ public partial class ShippingViewModel : BaseOperationViewModel
         try
         {
             var barcodes = ScannedBoxes.Select(b => b.Barcode).ToList();
-            var orderId = SelectedOrder.Id;
-            var orderNumber = SelectedOrder.Number;
+            var orderSnapshot = SelectedOrder;
+            var orderId = orderSnapshot.Id;
+            var orderNumber = orderSnapshot.Number;
 
-            var (success, isNetworkError, errorMessage) = await _apiService.ShipOrderAsync(orderId, barcodes);
+            // Быстрая проверка связи (3 сек), чтобы в офлайне не висеть 30 сек на таймауте
+            IsOnline = await _syncService.CheckInternetManual();
 
-            if (success)
+            bool success = false;
+            bool isNetworkError = !IsOnline;
+            string? errorMessage = null;
+
+            if (IsOnline)
             {
-                // Удаляем заказ и списанные коробки из локального кэша ТОЛЬКО после подтверждения сервера
-                foreach (var scannedBox in ScannedBoxes)
-                {
-                    var cached = await _dbHelper.GetBoxByBarcode(scannedBox.Barcode);
-                    if (cached != null)
-                    {
-                        int left = cached.current_quantity - scannedBox.CurrentQuantity;
-                        if (left <= 0)
-                            await _dbHelper.DeleteBoxByBarcode(scannedBox.Barcode);
-                        else
-                            await _dbHelper.ForceUpdateBoxStatus(scannedBox.Barcode, BoxStatus.Active, left);
-                    }
-                }
-                await _dbHelper.DeleteOrderFromCache(orderId);
-
-                await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                    "Отгрузка завершена",
-                    $"Заказ {orderNumber} успешно отгружен ({barcodes.Count} кор., {TotalScannedPieces} шт.).",
-                    "OK");
+                (success, isNetworkError, errorMessage) = await _apiService.ShipOrderAsync(orderId, barcodes);
             }
-            else if (isNetworkError)
+
+            if (success || isNetworkError)
             {
+                // Сохраняем детали коробок до списания (для отката из очереди при необходимости)
+                var shippedBoxesSnapshot = new List<object>();
                 foreach (var scannedBox in ScannedBoxes)
                 {
                     var cached = await _dbHelper.GetBoxByBarcode(scannedBox.Barcode);
+                    int prevQty = cached?.current_quantity ?? scannedBox.CurrentQuantity;
+                    int prevStatus = (int)(cached?.status ?? scannedBox.Status);
+                    int left = prevQty - scannedBox.CurrentQuantity;
+
+                    shippedBoxesSnapshot.Add(new
+                    {
+                        boxId = cached?.box_id ?? scannedBox.Id,
+                        barcode = scannedBox.Barcode,
+                        boxNumber = scannedBox.BoxNumber,
+                        ean13 = scannedBox.ProductEan13,
+                        productName = scannedBox.ProductName,
+                        grade = scannedBox.Grade,
+                        orderId = cached?.order_id ?? scannedBox.OrderId,
+                        shippedQuantity = scannedBox.CurrentQuantity,
+                        previousQuantity = prevQty,
+                        previousStatus = prevStatus
+                    });
+
                     if (cached != null)
                     {
-                        int left = cached.current_quantity - scannedBox.CurrentQuantity;
                         if (left <= 0)
                             await _dbHelper.DeleteBoxByBarcode(scannedBox.Barcode);
                         else
                             await _dbHelper.ForceUpdateBoxStatus(scannedBox.Barcode, BoxStatus.Active, left);
                     }
                 }
+
                 await _dbHelper.DeleteOrderFromCache(orderId);
 
-                await _syncQueueService.EnqueueAsync(
-                    operationType: "OrderShipment",
-                    barcode: orderNumber,
-                    payload: new
-                    {
-                        orderId = orderId,
-                        orderNumber = orderNumber,
-                        scannedBarcodes = barcodes
-                    },
-                    deviceId: Constants.DeviceId);
+                if (success)
+                {
+                    await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+                        "Отгрузка завершена",
+                        $"Заказ {orderNumber} успешно отгружен ({barcodes.Count} кор., {TotalScannedPieces} шт.).",
+                        "OK");
+                }
+                else
+                {
+                    await _syncQueueService.EnqueueAsync(
+                        operationType: "OrderShipment",
+                        barcode: orderNumber,
+                        payload: new
+                        {
+                            orderId = orderId,
+                            orderNumber = orderNumber,
+                            customerId = orderSnapshot.CustomerId,
+                            customerName = orderSnapshot.CustomerName,
+                            comment = orderSnapshot.Comment,
+                            scannedBarcodes = barcodes,
+                            boxes = shippedBoxesSnapshot,
+                            lines = orderSnapshot.Lines.Select(l => new
+                            {
+                                id = l.Id,
+                                productId = l.ProductId,
+                                productName = l.ProductName,
+                                ean13 = l.Ean13,
+                                grade = l.Grade,
+                                plannedQuantity = l.PlannedQuantity,
+                                reservedQuantity = l.ReservedQuantity
+                            }).ToList(),
+                            orderBoxes = orderSnapshot.Boxes.Select(ob => new
+                            {
+                                id = ob.Id,
+                                barcode = ob.Barcode,
+                                boxNumber = ob.BoxNumber,
+                                productName = ob.ProductName,
+                                grade = ob.Grade,
+                                quantity = ob.Quantity,
+                                reservedQuantity = ob.ReservedQuantity,
+                                locationCode = ob.LocationCode
+                            }).ToList()
+                        },
+                        deviceId: Constants.DeviceId);
 
-                await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
-                    "Сохранено офлайн",
-                    $"Нет связи с сервером. Отгрузка заказа {orderNumber} ({barcodes.Count} кор.) сохранена в очередь и отправится при синхронизации.",
-                    "OK");
+                    await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
+                        "Сохранено офлайн",
+                        $"Нет связи с сервером. Отгрузка заказа {orderNumber} ({barcodes.Count} кор.) сохранена в очередь и отправится при синхронизации.",
+                        "OK");
+                }
             }
             else
             {
-                // При ошибке сервера НЕ удаляем заказ и коробки из локального кэша!
+                // При бизнес-ошибке сервера НЕ удаляем заказ и коробки из локального кэша!
                 await Application.Current?.Windows[0]?.Page?.DisplayAlertAsync(
                     "Ошибка сервера",
                     $"Сервер отклонил отгрузку заказа {orderNumber}:\n{errorMessage}",

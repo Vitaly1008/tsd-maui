@@ -368,6 +368,113 @@ public class OfflineService
                     Logger.Info($"✅ Коробка восстановлена из payload: {barcode} -> status={previousStatus}, qty={previousQuantity}");
                 }
             }
+			else if (transaction.operation_type == "OrderShipment")
+            {
+                using var doc = JsonDocument.Parse(transaction.payload);
+                var root = doc.RootElement;
+
+                // 1. Восстанавливаем коробки в boxes_cache
+                if (root.TryGetProperty("boxes", out var boxesArr) && boxesArr.ValueKind == JsonValueKind.Array)
+                {
+                    var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    foreach (var b in boxesArr.EnumerateArray())
+                    {
+                        var bc = b.TryGetProperty("barcode", out var bcEl) ? bcEl.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(bc)) continue;
+
+                        int prevQty = b.TryGetProperty("previousQuantity", out var pqEl) ? pqEl.GetInt32() : 0;
+                        var prevStatus = b.TryGetProperty("previousStatus", out var psEl)
+                            ? (BoxStatus)psEl.GetInt32()
+                            : BoxStatus.Reserved;
+
+                        var existing = await _dbHelper.GetBoxByBarcode(bc);
+                        if (existing != null)
+                        {
+                            await _dbHelper.ForceUpdateBoxStatus(bc, prevStatus, prevQty);
+                        }
+                        else
+                        {
+                            await _dbHelper.InsertBox(new BoxCache
+                            {
+                                barcode = bc,
+                                box_id = b.TryGetProperty("boxId", out var idEl) ? idEl.GetString() ?? bc : bc,
+                                box_number = b.TryGetProperty("boxNumber", out var numEl) ? numEl.GetInt32() : 0,
+                                grade = b.TryGetProperty("grade", out var grEl) ? grEl.GetString() ?? "Premium" : "Premium",
+                                initial_quantity = prevQty,
+                                current_quantity = prevQty,
+                                product_id = string.Empty,
+                                product_name = b.TryGetProperty("productName", out var pnEl) ? pnEl.GetString() ?? "" : "",
+                                product_ean13 = b.TryGetProperty("ean13", out var eanEl) ? eanEl.GetString() ?? "" : "",
+                                order_id = b.TryGetProperty("orderId", out var oidEl) ? oidEl.GetString() : null,
+                                location_code = "UNKNOWN",
+                                status = prevStatus,
+                                created_at = now,
+                                updated_at = now
+                            });
+                        }
+                    }
+                }
+
+                // 2. Восстанавливаем сам заказ, его строки и привязанные коробки
+                var orderId = root.TryGetProperty("orderId", out var orderIdEl) ? orderIdEl.GetString() : null;
+                var orderNumber = root.TryGetProperty("orderNumber", out var orderNumEl) ? orderNumEl.GetString() : transaction.barcode;
+                if (!string.IsNullOrWhiteSpace(orderId))
+                {
+                    var orderCache = new OrderCache
+                    {
+                        order_id = orderId,
+                        number = orderNumber ?? string.Empty,
+                        status = (int)OrderStatus.Reserved,
+                        customer_id = root.TryGetProperty("customerId", out var cidEl) ? cidEl.GetString() : null,
+                        customer_name = root.TryGetProperty("customerName", out var cnEl) ? cnEl.GetString() : null,
+                        comment = root.TryGetProperty("comment", out var cmtEl) ? cmtEl.GetString() : null,
+                        updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    };
+
+                    var lineCaches = new List<OrderLineCache>();
+                    if (root.TryGetProperty("lines", out var linesArr) && linesArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var l in linesArr.EnumerateArray())
+                        {
+                            lineCaches.Add(new OrderLineCache
+                            {
+                                line_id = l.TryGetProperty("id", out var lid) ? lid.GetString() ?? "" : "",
+                                order_id = orderId,
+                                product_id = l.TryGetProperty("productId", out var pid) ? pid.GetString() ?? "" : "",
+                                product_name = l.TryGetProperty("productName", out var pn) ? pn.GetString() ?? "" : "",
+                                ean13 = l.TryGetProperty("ean13", out var ean) ? ean.GetString() ?? "" : "",
+                                grade = l.TryGetProperty("grade", out var gr) ? gr.GetString() ?? "Premium" : "Premium",
+                                planned_quantity = l.TryGetProperty("plannedQuantity", out var pq) ? pq.GetInt32() : 0,
+                                reserved_quantity = l.TryGetProperty("reservedQuantity", out var rq) ? rq.GetInt32() : 0
+                            });
+                        }
+                    }
+
+                    var boxCaches = new List<OrderBoxCache>();
+                    if (root.TryGetProperty("orderBoxes", out var obArr) && obArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var ob in obArr.EnumerateArray())
+                        {
+                            boxCaches.Add(new OrderBoxCache
+                            {
+                                box_id = ob.TryGetProperty("id", out var bid) ? bid.GetString() ?? "" : "",
+                                order_id = orderId,
+                                barcode = ob.TryGetProperty("barcode", out var bc) ? bc.GetString() ?? "" : "",
+                                box_number = ob.TryGetProperty("boxNumber", out var bn) ? bn.GetInt32() : 0,
+                                product_name = ob.TryGetProperty("productName", out var pn) ? pn.GetString() ?? "" : "",
+                                grade = ob.TryGetProperty("grade", out var gr) ? gr.GetString() ?? "Premium" : "Premium",
+                                quantity = ob.TryGetProperty("quantity", out var q) ? q.GetInt32() : 0,
+                                reserved_quantity = ob.TryGetProperty("reservedQuantity", out var rq) ? rq.GetInt32() : 0,
+                                location_code = ob.TryGetProperty("locationCode", out var lc) ? lc.GetString() ?? "" : ""
+                            });
+                        }
+                    }
+
+                    await _dbHelper.RestoreOrderToCache(orderCache, lineCaches, boxCaches);
+                }
+
+                Logger.Info($"✅ Откат офлайн-отгрузки заказа {orderNumber} завершён");
+            }
             else
             {
                 Logger.Warning($"⚠️ Неизвестный тип операции для отката: {transaction.operation_type}");

@@ -98,14 +98,17 @@ public class ApiService
         return _httpClient;
     }
 
-    // Проверяет доступность сервера
-    public async Task<bool> PingServer()
+    // Проверяет доступность сервера (быстрый таймаут 3 секунды)
+    public async Task<bool> PingServer(int timeoutSeconds = 3)
     {
         Logger.Info($"🏓 PingServer: {Constants.ApiBaseUrl}{Constants.ApiEndpoints.Ping}");
         try
         {
             var client = await GetHttpClient();
-            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Ping}");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            var response = await client.GetAsync(
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Ping}",
+                cts.Token);
             var result = response.IsSuccessStatusCode;
             Logger.Info($"🏓 Результат PingServer: {result}, StatusCode: {(int)response.StatusCode}");
             return result;
@@ -1211,7 +1214,7 @@ public class ApiService
     // МЕТОДЫ ДЛЯ ПОЛУЧАТЕЛЕЙ И ЗАКАЗОВ (РАЗДЕЛ 2.4 ТЗ)
     // ============================================================
 
-    public async Task<List<Customer>> GetAllCustomers()
+    public async Task<List<Customer>?> GetAllCustomers()
     {
         Logger.Info("📤 GetAllCustomers");
         try
@@ -1221,7 +1224,7 @@ public class ApiService
             if (!response.IsSuccessStatusCode)
             {
                 Logger.Warning($"⚠️ GetAllCustomers вернул {(int)response.StatusCode}");
-                return new List<Customer>();
+                return null;
             }
 
             var content = await response.Content.ReadAsStringAsync();
@@ -1242,11 +1245,11 @@ public class ApiService
         catch (Exception ex)
         {
             Logger.Error($"❌ GetAllCustomers ошибка: {ex.Message}");
-            return new List<Customer>();
+            return null;
         }
     }
 
-    public async Task<List<Order>> GetReservedOrders()
+    public async Task<List<Order>?> GetReservedOrders()
     {
         Logger.Info("📤 GetReservedOrders");
         try
@@ -1257,7 +1260,7 @@ public class ApiService
             if (!response.IsSuccessStatusCode)
             {
                 Logger.Warning($"⚠️ GetReservedOrders вернул {(int)response.StatusCode}");
-                return new List<Order>();
+                return null;
             }
 
             var content = await response.Content.ReadAsStringAsync();
@@ -1291,7 +1294,7 @@ public class ApiService
         catch (Exception ex)
         {
             Logger.Error($"❌ GetReservedOrders ошибка: {ex.Message}");
-            return new List<Order>();
+            return null;
         }
     }
 

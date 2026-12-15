@@ -35,8 +35,34 @@
                 <Frame IsVisible="{Binding IsOrderMode}" Padding="12" CornerRadius="12" BackgroundColor="White" HasShadow="True">
                     <VerticalStackLayout Spacing="8">
                         <Label Text="Плановый заказ:" FontSize="13" FontAttributes="Bold" TextColor="#333" />
-                        <Picker Title="Выберите заказ..." ItemsSource="{Binding AvailableOrders}" ItemDisplayBinding="{Binding DisplayTitle}" SelectedItem="{Binding SelectedOrder}" IsEnabled="{Binding CanSelectOrder}" TextColor="#111" TitleColor="Gray" />
-                        <Label Text="Для смены заказа очистите отсканированные коробки" FontSize="11" TextColor="Orange" IsVisible="{Binding CanSelectOrder, Converter={StaticResource InvertBooleanConverter}}" />
+
+                        <Picker Title="Выберите заказ..."
+                                ItemsSource="{Binding AvailableOrders}"
+                                ItemDisplayBinding="{Binding DisplayTitle}"
+                                SelectedItem="{Binding SelectedOrder}"
+                                IsVisible="{Binding HasAvailableOrders}"
+                                IsEnabled="{Binding CanSelectOrder}"
+                                TextColor="#111"
+                                TitleColor="Gray" />
+
+                        <VerticalStackLayout IsVisible="{Binding HasNoAvailableOrders}" Spacing="6">
+                            <Label Text="⚠️ Нет сохраненных заказов в работе. Выполните синхронизацию при наличии связи с сервером."
+                                   FontSize="12"
+                                   TextColor="Orange" />
+                            <Button Text="🔄 Обновить список заказов"
+                                    Command="{Binding RefreshFromServerCommand}"
+                                    BackgroundColor="#F0F4F8"
+                                    TextColor="{StaticResource PrimaryColor}"
+                                    FontSize="13"
+                                    FontAttributes="Bold"
+                                    CornerRadius="8"
+                                    Padding="8,6" />
+                        </VerticalStackLayout>
+
+                        <Label Text="Для смены заказа очистите отсканированные коробки"
+                               FontSize="11"
+                               TextColor="Orange"
+                               IsVisible="{Binding CanSelectOrder, Converter={StaticResource InvertBooleanConverter}}" />
                     </VerticalStackLayout>
                 </Frame>
 
