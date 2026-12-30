@@ -1,0 +1,3846 @@
+﻿
+================================================================================
+=== НАЧАЛО ФАЙЛА: InventoryViewModel.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\ViewModels\InventoryViewModel.cs)
+================================================================================
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using FlowerWms.Tsd.Models;
+using FlowerWms.Tsd.Services;
+using FlowerWms.Tsd.Helpers;
+using System.Collections.ObjectModel;
+using Microsoft.Maui.Devices;
+
+namespace FlowerWms.Tsd.ViewModels;
+
+/// <summary>
+/// ViewModel для страницы инвентаризации
+/// </summary>
+public partial class InventoryViewModel : BaseScannerViewModel
+{
+    // Специфичные свойства для инвентаризации
+    [ObservableProperty]
+    private string _currentLocation = string.Empty;
+
+    [ObservableProperty]
+    private string _locationInfo = "Сканируйте локацию для просмотра коробок";
+
+    [ObservableProperty]
+    private int _totalBoxesInLocation;
+
+    [ObservableProperty]
+    private int _totalQuantityInLocation;
+
+    [ObservableProperty]
+    private ObservableCollection<Box> _locationBoxes = new();
+
+    [ObservableProperty]
+    private bool _isLocationMode = true;
+
+    [ObservableProperty]
+    private string _modeText = "Режим: просмотр локации";
+
+    [ObservableProperty]
+    private Box? _selectedBox;
+
+    [ObservableProperty]
+    private string _selectedBoxInfo = "Коробка не выбрана";
+
+    [ObservableProperty]
+    private string _targetLocation = string.Empty;
+
+    [ObservableProperty]
+    private bool _isMoveMode;
+
+    [ObservableProperty]
+    private string _moveButtonText = "Указать локацию";
+
+    [ObservableProperty]
+    private bool _isMoveButtonEnabled;
+
+    private Box? _currentSelectedBox;
+
+    public event EventHandler? OperationCompleted;
+    public event EventHandler? OperationCancelled;
+
+    public InventoryViewModel(
+        DatabaseHelper dbHelper,
+        ApiService apiService,
+        SyncQueueService syncQueueService,
+        SyncService syncService,
+        IBarcodeService barcodeService)
+        : base(dbHelper, apiService, syncQueueService, syncService, barcodeService)
+    {
+        LocationBoxes = new ObservableCollection<Box>();
+        SetStatus("Сканируйте локацию или коробку", "📷", Colors.Gray);
+    }
+
+    protected override async Task ProcessBarcode(string barcode)
+    {
+        if (string.IsNullOrEmpty(barcode)) return;
+        if (IsLoading) return;
+
+        IsLoading = true;
+        LastScannedBarcode = barcode;
+
+        /*try
+        {
+            if (IsLocationBarcode(barcode))
+            {
+                await ProcessLocationScan(barcode);
+            }
+            else
+            {
+                await ProcessBoxScan(barcode);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetError($"Ошибка: {ex.Message}");
+        }
+        finally
+        {
+            IsLoading = false;
+        }*/
+    }
+
+    private async Task ProcessLocationScan(string locationCode)
+    {
+        CurrentLocation = locationCode;
+        SetStatus($"Локация: {locationCode}", "📍", Colors.Blue);
+
+        var cachedBoxes = await _dbHelper.GetBoxesByLocation(locationCode);
+        var boxes = cachedBoxes.Select(BoxCacheToBox).ToList();
+
+        // Если локально нет коробок и есть интернет - пытаемся получить с сервера
+        if (boxes.Count == 0 && IsOnline)
+        {
+            try
+            {
+                var serverBoxes = await _apiService.GetBoxesByLocation(locationCode);
+                if (serverBoxes.Count > 0)
+                {
+                    foreach (var box in serverBoxes)
+                    {
+                        await SaveBoxToCache(box);
+                    }
+                    boxes = serverBoxes;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Ошибка получения коробок с сервера: {ex.Message}");
+            }
+        }
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            LocationBoxes.Clear();
+            foreach (var box in boxes)
+            {
+                LocationBoxes.Add(box);
+            }
+
+            TotalBoxesInLocation = boxes.Count;
+            TotalQuantityInLocation = boxes.Sum(b => b.CurrentQuantity > 0 ? b.CurrentQuantity : b.Quantity);
+
+            LocationInfo = $"Локация: {locationCode}\n" +
+                          $"Коробок: {TotalBoxesInLocation}\n" +
+                          $"Количество: {TotalQuantityInLocation} шт.";
+        });
+    }
+
+    private async Task ProcessBoxScan(string barcode)
+    {
+        var box = await FindBoxByBarcode(barcode);
+
+        if (box == null)
+        {
+            SetError("Коробка не найдена на складе");
+            return;
+        }
+
+        // Если коробка уже в списке - показываем информацию
+        if (LocationBoxes.Any(b => b.Barcode == box.Barcode))
+        {
+            SelectedBox = box;
+            _currentSelectedBox = box;
+            UpdateBoxInfo();
+            return;
+        }
+
+        // Переход в режим перемещения
+        IsLocationMode = false;
+        IsMoveMode = true;
+        SelectedBox = box;
+        _currentSelectedBox = box;
+
+        UpdateBoxInfo();
+
+        SetStatus($"Коробка #{box.BoxNumber} выбрана для перемещения", "📦", Colors.Green);
+
+        ModeText = "Режим: перемещение коробки";
+        MoveButtonText = "Указать новую локацию";
+        IsMoveButtonEnabled = true;
+
+        TargetLocation = string.Empty;
+        Vibration.Vibrate(100);
+    }
+
+    private async Task<Box?> FindBoxByBarcode(string barcode)
+    {
+        var cachedBox = await _dbHelper.GetBoxByBarcode(barcode);
+        if (cachedBox != null)
+        {
+            return BoxCacheToBox(cachedBox);
+        }
+
+        if (IsOnline)
+        {
+            try
+            {
+                var serverBox = await _apiService.FindBoxByBarcode(barcode);
+                if (serverBox != null)
+                {
+                    await SaveBoxToCache(serverBox);
+                    return serverBox;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Ошибка поиска на сервере: {ex.Message}");
+            }
+        }
+
+        return null;
+    }
+
+    private void UpdateBoxInfo()
+    {
+        if (_currentSelectedBox == null) return;
+
+        SelectedBoxInfo = $"Коробка #{_currentSelectedBox.BoxNumber}\n" +
+                         $"Продукт: {_currentSelectedBox.ProductName}\n" +
+                         $"Количество: {_currentSelectedBox.CurrentQuantity} шт.\n" +
+                         $"Текущая локация: {_currentSelectedBox.LocationCode ?? "Не указана"}\n" +
+                         $"Сорт: {_currentSelectedBox.Grade}";
+    }
+
+    [RelayCommand]
+    public async Task SetTargetLocation()
+    {
+        if (SelectedBox == null)
+        {
+            await Application.Current?.MainPage?.DisplayAlert(
+                "Ошибка",
+                "Сначала выберите коробку для перемещения",
+                "OK"
+            );
+            return;
+        }
+
+        var result = await Application.Current?.MainPage?.DisplayPromptAsync(
+            "Введите целевую локацию",
+            $"Коробка #{SelectedBox.BoxNumber}\nТекущая: {SelectedBox.LocationCode ?? "Не указана"}",
+            "Подтвердить",
+            "Отмена",
+            SelectedBox.LocationCode
+        );
+
+        if (!string.IsNullOrEmpty(result) && result != SelectedBox.LocationCode)
+        {
+            TargetLocation = result;
+            MoveButtonText = $"Переместить в {result}";
+            await MoveBox();
+        }
+        else if (result == SelectedBox.LocationCode)
+        {
+            await Application.Current?.MainPage?.DisplayAlert(
+                "Внимание",
+                "Вы указали ту же локацию. Перемещение не требуется.",
+                "OK"
+            );
+        }
+    }
+
+    [RelayCommand]
+    public async Task MoveBox()
+    {
+        if (SelectedBox == null || string.IsNullOrEmpty(TargetLocation))
+        {
+            await Application.Current?.MainPage?.DisplayAlert(
+                "Ошибка",
+                "Укажите целевую локацию для перемещения",
+                "OK"
+            );
+            return;
+        }
+
+        IsLoading = true;
+
+        try
+        {
+            var oldLocation = SelectedBox.LocationCode;
+
+            var boxCache = await _dbHelper.GetBoxByBarcode(SelectedBox.Barcode);
+            if (boxCache != null)
+            {
+                boxCache.location_code = TargetLocation;
+                boxCache.updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                await _dbHelper.SaveBox(boxCache);
+            }
+
+            var payload = new
+            {
+                boxId = SelectedBox.Id,
+                boxNumber = SelectedBox.BoxNumber,
+                oldLocation = oldLocation,
+                targetLocation = TargetLocation,
+                barcode = SelectedBox.Barcode,
+                operationType = "Move",
+                timestamp = DateTime.UtcNow
+            };
+
+            await _syncQueueService.EnqueueAsync(
+                operationType: "Move",
+                barcode: SelectedBox.Barcode,
+                payload: payload,
+                deviceId: Constants.DeviceId
+            );
+
+            SelectedBox.LocationCode = TargetLocation;
+            UpdateBoxInfo();
+
+            // Обновляем список коробок в текущей локации
+            if (!string.IsNullOrEmpty(CurrentLocation))
+            {
+                await ProcessLocationScan(CurrentLocation);
+            }
+
+            await Application.Current?.MainPage?.DisplayAlert(
+                "Успешно",
+                $"Коробка #{SelectedBox.BoxNumber} перемещена в {TargetLocation}",
+                "OK"
+            );
+
+            ResetToLocationMode();
+        }
+        catch (Exception ex)
+        {
+            await Application.Current?.MainPage?.DisplayAlert(
+                "Ошибка",
+                $"Не удалось выполнить перемещение: {ex.Message}",
+                "OK"
+            );
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private void ResetToLocationMode()
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            IsLocationMode = true;
+            IsMoveMode = false;
+            SelectedBox = null;
+            _currentSelectedBox = null;
+            SelectedBoxInfo = "Коробка не выбрана";
+            TargetLocation = string.Empty;
+            MoveButtonText = "Указать локацию";
+            IsMoveButtonEnabled = false;
+            ModeText = "Режим: просмотр локации";
+            SetStatus("Сканируйте локацию для просмотра коробок", "📷", Colors.Gray);
+        });
+    }
+
+    [RelayCommand]
+    public async Task CancelOperation()
+    {
+        if (IsMoveMode)
+        {
+            var confirm = await Application.Current?.MainPage?.DisplayAlert(
+                "Выход",
+                "Перемещение не завершено. Выйти?",
+                "Да",
+                "Нет"
+            );
+            if (confirm == false) return;
+        }
+        else if (LocationBoxes.Count > 0)
+        {
+            var confirm = await Application.Current?.MainPage?.DisplayAlert(
+                "Выход",
+                "Выйти из инвентаризации?",
+                "Да",
+                "Нет"
+            );
+            if (confirm == false) return;
+        }
+
+        StopScanner();
+        
+        // 👇 ИСПОЛЬЗУЕМ СОБЫТИЕ (InventoryViewModel не наследует BaseOperationViewModel)
+        OperationCancelled?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    public async Task RefreshLocation()
+    {
+        if (!string.IsNullOrEmpty(CurrentLocation))
+        {
+            await ProcessLocationScan(CurrentLocation);
+        }
+        else
+        {
+            await Application.Current?.MainPage?.DisplayAlert(
+                "Информация",
+                "Сначала отсканируйте локацию",
+                "OK"
+            );
+        }
+    }
+
+    [RelayCommand]
+    public void CancelMove()
+    {
+        if (IsMoveMode)
+        {
+            ResetToLocationMode();
+        }
+    }
+
+    private static Box BoxCacheToBox(BoxCache cached)
+    {
+        return new Box
+        {
+            Id = cached.box_id,
+            Barcode = cached.barcode,
+            BoxNumber = cached.box_number,
+            ProductName = cached.product_name,
+            ProductEan13 = cached.product_ean13,
+            CurrentQuantity = cached.current_quantity,
+            InitialQuantity = cached.initial_quantity,
+            Grade = cached.grade,
+            LocationCode = cached.location_code,
+            Status = cached.status,
+            CreatedAt = cached.created_at,
+            UpdatedAt = cached.updated_at
+        };
+    }
+
+    private async Task SaveBoxToCache(Box box)
+    {
+        var boxCache = new BoxCache
+        {
+            barcode = box.Barcode,
+            box_id = box.Id,
+            box_number = box.BoxNumber,
+            grade = box.Grade,
+            initial_quantity = box.InitialQuantity > 0 ? box.InitialQuantity : box.Quantity,
+            current_quantity = box.CurrentQuantity > 0 ? box.CurrentQuantity : box.Quantity,
+            product_id = box.ProductId,
+            product_name = box.ProductName,
+            product_ean13 = box.ProductEan13,
+            location_code = box.LocationCode ?? "UNKNOWN",
+            status = box.Status,
+            created_at = box.CreatedAt,
+            updated_at = box.UpdatedAt
+        };
+        await _dbHelper.SaveBox(boxCache);
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: InventoryViewModel.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: InventoryPage.xaml (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Views\InventoryPage.xaml)
+================================================================================
+
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Страница инвентаризации -->
+<views:BasePage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+                xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+                xmlns:views="clr-namespace:FlowerWms.Tsd.Views"
+                xmlns:viewmodel="clr-namespace:FlowerWms.Tsd.ViewModels"
+                x:Class="FlowerWms.Tsd.Views.InventoryPage"
+                NavigationPage.HasNavigationBar="False"
+                x:DataType="viewmodel:InventoryViewModel"
+                Title="">
+    
+    <Grid RowDefinitions="Auto, *">
+
+        <!-- Верхняя панель -->
+        <Grid Grid.Row="0" 
+              Padding="16,12" 
+              BackgroundColor="{StaticResource PrimaryColor}"
+              ColumnDefinitions="Auto, *, Auto">
+            
+            <Label Grid.Column="0" 
+                   Text="📊" 
+                   FontSize="22"
+                   TextColor="White"
+                   VerticalOptions="Center" />
+
+            <Label Grid.Column="1" 
+                   Text="Инвентаризация" 
+                   TextColor="White" 
+                   FontSize="20" 
+                   FontAttributes="Bold"
+                   VerticalOptions="Center"
+                   Margin="12,0,0,0" />
+
+            <Label Grid.Column="2" 
+                   Text="{Binding IsOnline, Converter={StaticResource ConnectionIconConverter}}" 
+                   FontSize="18"
+                   VerticalOptions="Center" />
+        </Grid>
+
+        <!-- Основной контент -->
+        <ScrollView Grid.Row="1" Padding="16">
+            <VerticalStackLayout Spacing="16">
+
+                <!-- Режим -->
+                <Label Text="{Binding ModeText}" 
+                       FontSize="16" 
+                       FontAttributes="Bold" 
+                       HorizontalTextAlignment="Center"
+                       TextColor="{StaticResource PrimaryColor}" />
+
+                <!-- Статус сканирования -->
+                <Frame Padding="16" 
+                       CornerRadius="12" 
+                       BackgroundColor="{Binding ScanStatusColor, Converter={StaticResource ScanStatusBackgroundConverter}}"
+                       BorderColor="{Binding ScanStatusColor}">
+                    <Grid ColumnDefinitions="36, *">
+                        <Label Grid.Column="0" 
+                               Text="{Binding ScanStatusIcon}" 
+                               FontSize="24"
+                               HorizontalOptions="Center"
+                               VerticalOptions="Center" />
+                        <VerticalStackLayout Grid.Column="1" Padding="8,0,0,0" Spacing="4">
+                            <Label Text="{Binding ScanStatusText}" 
+                                   FontSize="16" 
+                                   FontAttributes="Bold" 
+                                   TextColor="{Binding ScanStatusColor}" />
+                            <Label Text="{Binding ErrorMessage}" 
+                                   FontSize="14" 
+                                   TextColor="Red"
+                                   IsVisible="{Binding HasError}" />
+                        </VerticalStackLayout>
+                    </Grid>
+                </Frame>
+
+                <!-- Режим 1: Просмотр локации -->
+                <VerticalStackLayout IsVisible="{Binding IsLocationMode}">
+                    <!-- Информация о локации -->
+                    <Frame Padding="16" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                        <Label Text="{Binding LocationInfo}" 
+                               FontSize="15" 
+                               LineBreakMode="WordWrap" />
+                    </Frame>
+
+                    <!-- Счетчики -->
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="12">
+                        <Frame Padding="12" CornerRadius="10" BackgroundColor="#E8F5E9">
+                            <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
+                                <Label Text="📦 Коробок" TextColor="Gray" FontSize="12" />
+                                <Label Text="{Binding TotalBoxesInLocation}" 
+                                       FontSize="24" 
+                                       FontAttributes="Bold" 
+                                       TextColor="{StaticResource PrimaryColor}"
+                                       HorizontalTextAlignment="Center" />
+                            </VerticalStackLayout>
+                        </Frame>
+                        <Frame Padding="12" CornerRadius="10" BackgroundColor="#E3F2FD">
+                            <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
+                                <Label Text="📊 Количество" TextColor="Gray" FontSize="12" />
+                                <Label Text="{Binding TotalQuantityInLocation}" 
+                                       FontSize="24" 
+                                       FontAttributes="Bold" 
+                                       TextColor="#1565C0"
+                                       HorizontalTextAlignment="Center" />
+                            </VerticalStackLayout>
+                        </Frame>
+                    </Grid>
+
+                    <!-- Список коробок -->
+                    <Frame Padding="0" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            
+                            <Frame Grid.Row="0" 
+                                Padding="16,12" 
+                                BackgroundColor="{StaticResource PrimaryColor}"
+                                CornerRadius="12,12,0,0"
+                                HasShadow="False">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Label Grid.Column="0" 
+                                        Text="📦 Коробки на локации" 
+                                        TextColor="White" 
+                                        FontSize="16" 
+                                        FontAttributes="Bold" />
+                                    <Label Grid.Column="1" 
+                                        Text="{Binding TotalBoxesInLocation, StringFormat='{0} шт.'}" 
+                                        TextColor="White" 
+                                        FontSize="14" />
+                                </Grid>
+                            </Frame>
+
+                            <CollectionView Grid.Row="1"
+                                            ItemsSource="{Binding LocationBoxes}"
+                                            HeightRequest="250">
+                                <CollectionView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Padding="8,4" Margin="8,0" ColumnDefinitions="Auto, *">
+                                            <Label Grid.Column="0" 
+                                                Text="📦" 
+                                                FontSize="16"
+                                                VerticalOptions="Center" />
+                                            <VerticalStackLayout Grid.Column="1" Padding="8,0">
+                                                <Label Text="{Binding BoxNumber, StringFormat='Коробка #{0}'}" 
+                                                    FontSize="14" 
+                                                    FontAttributes="Bold" />
+                                                <Label Text="{Binding ProductName}" 
+                                                    FontSize="12" 
+                                                    TextColor="Gray" />
+                                                <HorizontalStackLayout Spacing="8">
+                                                    <Label Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}" 
+                                                        FontSize="11" 
+                                                        TextColor="Gray" />
+                                                    <Label Text="{Binding Grade}" 
+                                                        FontSize="11" 
+                                                        TextColor="Gray" />
+                                                    <Label Text="{Binding Barcode}" 
+                                                        FontSize="10" 
+                                                        TextColor="Gray"
+                                                        FontAttributes="Italic" />
+                                                </HorizontalStackLayout>
+                                            </VerticalStackLayout>
+                                        </Grid>
+                                    </DataTemplate>
+                                </CollectionView.ItemTemplate>
+                            </CollectionView>
+                        </Grid>
+                    </Frame>
+
+                    <!-- Кнопки -->
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="12">
+                        <Button Grid.Column="0" 
+                                Text="🔄 Обновить" 
+                                Command="{Binding RefreshLocationCommand}"
+                                Style="{StaticResource SecondaryButton}" />
+                        <Button Grid.Column="1" 
+                                Text="📷 Сканировать" 
+                                Command="{Binding ScanBarcodeCommand}"
+                                Style="{StaticResource PrimaryButton}" />
+                    </Grid>
+                </VerticalStackLayout>
+
+                <!-- Режим 2: Перемещение коробки -->
+                <VerticalStackLayout IsVisible="{Binding IsMoveMode}">
+                    
+                    <!-- Информация о выбранной коробке -->
+                    <Frame Padding="16" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                        <Label Text="{Binding SelectedBoxInfo}" 
+                               FontSize="15" 
+                               LineBreakMode="WordWrap" />
+                    </Frame>
+
+                    <!-- Текущая и целевая локация -->
+                    <Frame Padding="16" CornerRadius="12" BackgroundColor="#FFF3E0">
+                        <Grid ColumnDefinitions="*, Auto">
+                            <VerticalStackLayout>
+                                <Label Text="📍 Новая локация" TextColor="Gray" FontSize="12" />
+                                <Label Text="{Binding TargetLocation, FallbackValue='Не указана'}" 
+                                       FontSize="18" 
+                                       FontAttributes="Bold" 
+                                       TextColor="{Binding TargetLocation, Converter={StaticResource IsNotNullConverter}, FallbackValue='Gray'}" />
+                            </VerticalStackLayout>
+                            <Button Grid.Column="1"
+                                    Text="✏️"
+                                    Command="{Binding SetTargetLocationCommand}"
+                                    BackgroundColor="Transparent"
+                                    TextColor="{StaticResource PrimaryColor}"
+                                    FontSize="20"
+                                    Padding="8,0" />
+                        </Grid>
+                    </Frame>
+
+                    <!-- Кнопки -->
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="12">
+                        <Button Grid.Column="0" 
+                                Text="↩️ Отмена" 
+                                Command="{Binding CancelMoveCommand}"
+                                Style="{StaticResource SecondaryButton}" />
+                        <Button Grid.Column="1" 
+                                Text="✅ Переместить" 
+                                Command="{Binding MoveBoxCommand}"
+                                IsEnabled="{Binding TargetLocation, Converter={StaticResource IsNotNullConverter}}"
+                                Style="{StaticResource PrimaryButton}" />
+                    </Grid>
+
+                </VerticalStackLayout>
+
+                <ActivityIndicator IsRunning="{Binding IsLoading}" 
+                                   Color="{StaticResource PrimaryColor}" 
+                                   HorizontalOptions="Center" />
+
+            </VerticalStackLayout>
+        </ScrollView>
+    </Grid>
+</views:BasePage>
+================================================================================
+=== КОНЕЦ ФАЙЛА: InventoryPage.xaml
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: InventoryPage.xaml.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Views\InventoryPage.xaml.cs)
+================================================================================
+
+using FlowerWms.Tsd.ViewModels;
+using FlowerWms.Tsd.Services;
+
+namespace FlowerWms.Tsd.Views;
+
+// Страница инвентаризации
+public partial class InventoryPage : BasePage
+{
+    private InventoryViewModel _viewModel;
+    private readonly IBarcodeService _barcodeService;
+
+    // ✅ ИЗМЕНЕННЫЙ КОНСТРУКТОР
+    public InventoryPage(IBarcodeService barcodeService, InventoryViewModel viewModel)
+    {
+        InitializeComponent();
+        
+        _barcodeService = barcodeService;
+        _viewModel = viewModel;
+        BindingContext = _viewModel;
+        
+        Loaded += OnPageLoaded;
+        Unloaded += OnPageUnloaded;
+    }
+
+    // Выполняется при загрузке страницы
+    private async void OnPageLoaded(object? sender, EventArgs e)
+    {
+        try
+        {
+            // ✅ Инициализируем ViewModel с barcodeService
+            await _viewModel.Initialize(_barcodeService);
+            
+            _viewModel.OperationCancelled += OnOperationCancelled;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Ошибка загрузки InventoryPage: {ex.Message}");
+            await DisplayAlertAsync("Ошибка", $"Не удалось загрузить страницу: {ex.Message}", "OK");
+            await Navigation.PopAsync();
+        }
+    }
+
+    // Выполняется при выгрузке страницы
+    private void OnPageUnloaded(object? sender, EventArgs e)
+    {
+        if (_viewModel != null)
+        {
+            _viewModel.OperationCancelled -= OnOperationCancelled;
+        }
+        StopScannerAndDispose();
+    }
+
+    // Обработчик отмены операции
+    private async void OnOperationCancelled(object? sender, EventArgs e)
+    {
+        if (_viewModel != null)
+        {
+            _viewModel.OperationCancelled -= OnOperationCancelled;
+        }
+        StopScannerAndDispose();
+        await Navigation.PopAsync();
+    }
+
+    // Выполняется при исчезновении страницы
+    protected override void OnDisappearing()
+    {
+        base.OnDisappearing();
+        StopScannerAndDispose();
+    }
+
+    // Останавливает сканер и освобождает ресурсы
+    private void StopScannerAndDispose()
+    {
+        _viewModel?.StopScanner();
+        _viewModel?.Dispose();
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: InventoryPage.xaml.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: Box.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Models\Box.cs)
+================================================================================
+
+using FlowerWms.Tsd.Helpers;
+using System.Text.Json;
+
+namespace FlowerWms.Tsd.Models;
+
+// Модель коробки
+public class Box
+{
+    public string Id { get; set; } = string.Empty;
+    public string Barcode { get; set; } = string.Empty;
+    public int BoxNumber { get; set; }
+    public string Grade { get; set; } = string.Empty;
+    public int InitialQuantity { get; set; }
+    public int CurrentQuantity { get; set; }
+    public string ProductId { get; set; } = string.Empty;
+    public string? LocationId { get; set; }
+    public BoxStatus Status { get; set; } = BoxStatus.Draft;
+    public long CreatedAt { get; set; }
+    public long UpdatedAt { get; set; }
+    public string? OrderId { get; set; }
+    public string ProductName { get; set; } = string.Empty;
+    public string ProductEan13 { get; set; } = string.Empty;
+    public string? LocationCode { get; set; }
+
+    public int Quantity
+    {
+        get => CurrentQuantity;
+        set => CurrentQuantity = value;
+    }
+
+    public bool IsPartial { get; set; }
+
+    public static Box FromJson(Dictionary<string, object> json)
+    {
+        string id = "";
+        var idObj = json.GetValueOrDefault("id", "");
+        if (idObj is Guid guid)
+            id = guid.ToString();
+        else
+            id = idObj?.ToString() ?? "";
+        
+        string barcode = json.GetValueOrDefault("barcode", "")?.ToString() ?? "";
+        
+        int boxNumber = 0;
+        var boxNumberObj = json.GetValueOrDefault("boxNumber", 0);
+        if (boxNumberObj is int i)
+            boxNumber = i;
+        else if (boxNumberObj is long l)
+            boxNumber = (int)l;
+        else if (boxNumberObj is string s && int.TryParse(s, out var n))
+            boxNumber = n;
+        else if (boxNumberObj is double d)
+            boxNumber = (int)d;
+        else if (boxNumberObj is JsonElement jeBox && jeBox.ValueKind == JsonValueKind.Number)
+            boxNumber = jeBox.GetInt32();
+        
+        if (boxNumber == 0 && !string.IsNullOrEmpty(barcode))
+        {
+            var parts = barcode.Split('-');
+            if (parts.Length == 4 && int.TryParse(parts[3], out var n))
+                boxNumber = n;
+        }
+        
+        string grade = "Premium";
+        var gradeObj = json.GetValueOrDefault("grade", 9);
+        
+        if (gradeObj is int gradeInt)
+        {
+            grade = gradeInt switch
+            {
+                9 => "Premium",
+                1 => "First",
+                2 => "Second",
+                3 => "Decorated",
+                5 => "Rejected",
+                _ => gradeObj?.ToString() ?? "Premium"
+            };
+        }
+        else if (gradeObj is long gradeLong)
+        {
+            grade = ((int)gradeLong) switch
+            {
+                9 => "Premium",
+                1 => "First",
+                2 => "Second",
+                3 => "Decorated",
+                5 => "Rejected",
+                _ => gradeObj?.ToString() ?? "Premium"
+            };
+        }
+        else if (gradeObj is string gradeStr)
+        {
+            if (int.TryParse(gradeStr, out var g))
+            {
+                grade = g switch
+                {
+                    9 => "Premium",
+                    1 => "First",
+                    2 => "Second",
+                    3 => "Decorated",
+                    5 => "Rejected",
+                    _ => gradeStr
+                };
+            }
+            else
+            {
+                grade = gradeStr;
+            }
+        }
+        else if (gradeObj is JsonElement jeGrade)
+        {
+            if (jeGrade.ValueKind == JsonValueKind.String)
+            {
+                grade = jeGrade.GetString() ?? "Premium";
+            }
+            else if (jeGrade.ValueKind == JsonValueKind.Number)
+            {
+                var g = jeGrade.GetInt32();
+                grade = g switch
+                {
+                    9 => "Premium",
+                    1 => "First",
+                    2 => "Second",
+                    3 => "Decorated",
+                    5 => "Rejected",
+                    _ => "Premium"
+                };
+            }
+        }
+        
+        int currentQuantity = 0;
+        int initialQuantity = 0;
+        
+        var currentQtyObj = json.GetValueOrDefault("currentQuantity", 0);
+        if (currentQtyObj is int cqi)
+            currentQuantity = cqi;
+        else if (currentQtyObj is long cql)
+            currentQuantity = (int)cql;
+        else if (currentQtyObj is string cqs && int.TryParse(cqs, out var cqn))
+            currentQuantity = cqn;
+        else if (currentQtyObj is double cqd)
+            currentQuantity = (int)cqd;
+        else if (currentQtyObj is JsonElement jeQty && jeQty.ValueKind == JsonValueKind.Number)
+            currentQuantity = jeQty.GetInt32();
+        
+        var initialQtyObj = json.GetValueOrDefault("initialQuantity", currentQuantity);
+        if (initialQtyObj is int iqi)
+            initialQuantity = iqi;
+        else if (initialQtyObj is long iql)
+            initialQuantity = (int)iql;
+        else if (initialQtyObj is string iqs && int.TryParse(iqs, out var iqn))
+            initialQuantity = iqn;
+        else if (initialQtyObj is double iqd)
+            initialQuantity = (int)iqd;
+        else if (initialQtyObj is JsonElement jeInitQty && jeInitQty.ValueKind == JsonValueKind.Number)
+            initialQuantity = jeInitQty.GetInt32();
+        
+        if (currentQuantity == 0 && !string.IsNullOrEmpty(barcode))
+        {
+            var parts = barcode.Split('-');
+            if (parts.Length >= 2 && int.TryParse(parts[1], out var q))
+                currentQuantity = q;
+        }
+        if (initialQuantity == 0)
+            initialQuantity = currentQuantity;
+
+        // ============================================================
+        // ПАРСИНГ СТАТУСА С ПОДДЕРЖКОЙ JsonElement
+        // ============================================================
+        BoxStatus status = BoxStatus.Draft;
+        var statusObj = json.GetValueOrDefault("status", 1);
+
+        if (statusObj is BoxStatus bs)
+        {
+            status = bs;
+        }
+        else if (statusObj is int si)
+        {
+            status = (BoxStatus)si;
+        }
+        else if (statusObj is long sl)
+        {
+            status = (BoxStatus)sl;
+        }
+        else if (statusObj is string ss)
+        {
+            if (int.TryParse(ss, out var sn))
+                status = (BoxStatus)sn;
+            else if (Enum.TryParse<BoxStatus>(ss, true, out var se))
+                status = se;
+        }
+        else if (statusObj is JsonElement jeStatus)
+        {
+            if (jeStatus.ValueKind == JsonValueKind.String)
+            {
+                var stringValue = jeStatus.GetString();
+                if (int.TryParse(stringValue, out var sn))
+                    status = (BoxStatus)sn;
+                else if (Enum.TryParse<BoxStatus>(stringValue, true, out var se))
+                    status = se;
+            }
+            else if (jeStatus.ValueKind == JsonValueKind.Number)
+            {
+                var numberValue = jeStatus.GetInt32();
+                status = (BoxStatus)numberValue;
+            }
+        }
+
+        // ============================================================
+        // ПАРСИНГ ДАТ
+        // ============================================================
+        long createdAt = 0;
+        var createdAtObj = json.GetValueOrDefault("createdAt", 0);
+        if (createdAtObj is long cal)
+            createdAt = cal;
+        else if (createdAtObj is DateTime dt)
+            createdAt = new DateTimeOffset(dt).ToUnixTimeMilliseconds();
+        else if (createdAtObj is string dtStr && DateTime.TryParse(dtStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var dtParsed))
+            createdAt = new DateTimeOffset(dtParsed).ToUnixTimeMilliseconds();
+        else if (createdAtObj is JsonElement jeCreated && jeCreated.ValueKind == JsonValueKind.String)
+        {
+            var jeDtStr = jeCreated.GetString();
+            if (DateTime.TryParse(jeDtStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var jeDtParsed))
+                createdAt = new DateTimeOffset(jeDtParsed).ToUnixTimeMilliseconds();
+        }
+
+        long updatedAt = 0;
+        var updatedAtObj = json.GetValueOrDefault("updatedAt", 0);
+        if (updatedAtObj is long ual)
+            updatedAt = ual;
+        else if (updatedAtObj is DateTime udt)
+            updatedAt = new DateTimeOffset(udt).ToUnixTimeMilliseconds();
+        else if (updatedAtObj is string udtStr && DateTime.TryParse(udtStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var udtParsed))
+            updatedAt = new DateTimeOffset(udtParsed).ToUnixTimeMilliseconds();
+        else if (updatedAtObj is JsonElement jeUpdated && jeUpdated.ValueKind == JsonValueKind.String)
+        {
+            var jeUdtStr = jeUpdated.GetString();
+            if (DateTime.TryParse(jeUdtStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var jeUdtParsed))
+                updatedAt = new DateTimeOffset(jeUdtParsed).ToUnixTimeMilliseconds();
+        }
+
+        string productId = json.GetValueOrDefault("productId", "")?.ToString() ?? "";
+        string productName = json.GetValueOrDefault("productName", "")?.ToString() ?? "";
+        if (string.IsNullOrEmpty(productName))
+            productName = json.GetValueOrDefault("name", "Неизвестный продукт")?.ToString() ?? "Неизвестный продукт";
+        string productEan13 = json.GetValueOrDefault("ean13", json.GetValueOrDefault("Ean13", ""))?.ToString() ?? "";
+        string locationCode = json.GetValueOrDefault("locationCode", "")?.ToString() ?? "";
+        string locationId = json.GetValueOrDefault("locationId", "")?.ToString() ?? "";
+        
+        return new Box
+        {
+            Id = id,
+            Barcode = barcode,
+            BoxNumber = boxNumber,
+            Grade = grade,
+            InitialQuantity = initialQuantity,
+            CurrentQuantity = currentQuantity,
+            ProductId = productId,
+            LocationId = locationId,
+            Status = status,
+            CreatedAt = createdAt,
+            UpdatedAt = updatedAt,
+            OrderId = json.GetValueOrDefault("orderId", "")?.ToString(),
+            ProductName = productName,
+            ProductEan13 = productEan13,
+            LocationCode = locationCode
+        };
+    }
+
+    public Dictionary<string, object> ToDictionary()
+    {
+        return new Dictionary<string, object>
+        {
+            ["id"] = Id,
+            ["barcode"] = Barcode,
+            ["boxNumber"] = BoxNumber,
+            ["grade"] = Grade,
+            ["initialQuantity"] = InitialQuantity,
+            ["currentQuantity"] = CurrentQuantity,
+            ["quantity"] = CurrentQuantity,
+            ["productId"] = ProductId,
+            ["locationId"] = LocationId ?? "",
+            ["status"] = (int)Status,
+            ["createdAt"] = CreatedAt,
+            ["updatedAt"] = UpdatedAt,
+            ["orderId"] = OrderId ?? "",
+            ["productName"] = ProductName,
+            ["productEan13"] = ProductEan13,
+            ["locationCode"] = LocationCode ?? ""
+        };
+    }
+
+    public BoxCache ToCache()
+    {
+        return new BoxCache
+        {
+            barcode = Barcode,
+            box_id = Id,
+            box_number = BoxNumber,
+            grade = Grade,
+            initial_quantity = InitialQuantity,
+            current_quantity = CurrentQuantity,
+            product_id = ProductId,
+            product_name = ProductName,
+            product_ean13 = ProductEan13,
+            location_code = LocationCode ?? "UNKNOWN",
+            order_id = OrderId,
+            status = Status,
+            created_at = CreatedAt,
+            updated_at = UpdatedAt
+        };
+    }
+
+    public static Box FromCache(BoxCache cache)
+    {
+        return new Box
+        {
+            Id = cache.box_id,
+            Barcode = cache.barcode,
+            BoxNumber = cache.box_number,
+            Grade = cache.grade,
+            InitialQuantity = cache.initial_quantity,
+            CurrentQuantity = cache.current_quantity,
+            ProductId = cache.product_id,
+            ProductName = cache.product_name,
+            ProductEan13 = cache.product_ean13,
+            LocationCode = cache.location_code,
+            OrderId = cache.order_id,
+            Status = cache.status,
+            CreatedAt = cache.created_at,
+            UpdatedAt = cache.updated_at,
+            IsPartial = false
+        };
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: Box.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: Location.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Models\Location.cs)
+================================================================================
+
+namespace FlowerWms.Tsd.Models;
+
+// Модель локации
+public class Location
+{
+    public string Id { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public bool IsActive { get; set; } = true;
+    public long CreatedAt { get; set; }
+    public string? Barcode { get; set; }
+
+    // Создает модель из JSON-словаря
+    public static Location FromJson(Dictionary<string, object> json)
+    {
+        return new Location
+        {
+            Id = json.GetValueOrDefault("id", "")?.ToString() ?? "",
+            Code = json.GetValueOrDefault("code", "")?.ToString() ?? "",
+            Name = json.GetValueOrDefault("name", "")?.ToString() ?? "",
+            IsActive = json.GetValueOrDefault("isActive", true) is bool ia ? ia : true,
+            CreatedAt = json.GetValueOrDefault("createdAt", 0) is long ca ? ca : 0,
+            Barcode = json.GetValueOrDefault("barcode", "")?.ToString()
+        };
+    }
+
+    // Преобразует модель в словарь для отправки на сервер
+    public Dictionary<string, object> ToDictionary()
+    {
+        return new Dictionary<string, object>
+        {
+            ["id"] = Id,
+            ["code"] = Code,
+            ["name"] = Name,
+            ["isActive"] = IsActive,
+            ["createdAt"] = CreatedAt,
+            ["barcode"] = Barcode ?? ""
+        };
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: Location.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: ApiService.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Services\ApiService.cs)
+================================================================================
+
+using System.Text;
+using System.Text.Json;
+using FlowerWms.Tsd.Helpers;
+using FlowerWms.Tsd.Models;
+using Location = FlowerWms.Tsd.Models.Location;
+
+namespace FlowerWms.Tsd.Services;
+
+// HTTP-запросы к бэкенду
+public class ApiService
+{
+    private HttpClient _httpClient;
+    private readonly SecureStorageService _secureStorage;
+    private readonly OfflineService _offlineService;
+    private readonly DatabaseHelper _dbHelper;
+
+    // ✅ ИСПРАВЛЕНО: полный DI
+    public ApiService(
+        DatabaseHelper dbHelper,
+        SecureStorageService secureStorage,
+        OfflineService offlineService)
+    {
+        _httpClient = new HttpClient();
+        _dbHelper = dbHelper;
+        _secureStorage = secureStorage;
+        _offlineService = offlineService;
+        _httpClient.Timeout = TimeSpan.FromSeconds(30);
+        Logger.Info("ApiService инициализирован");
+    }
+
+    // Обновляет базовый адрес API
+    public void UpdateBaseUrl(string newBaseUrl)
+    {
+        Logger.Info($"📡 UpdateBaseUrl: {Constants.ApiBaseUrl} -> {newBaseUrl}");
+        Constants.ApiBaseUrl = newBaseUrl;
+    }
+
+    // ✅ ДОБАВЛЕНО: логин через общий HttpClient, БЕЗ заголовка Authorization
+
+// ✅ Логин через общий HttpClient, БЕЗ заголовка Authorization
+    public async Task<LoginResponse?> LoginAsync(string username, string password)
+    {
+        Logger.Info($"📤 LoginAsync: username={username}");
+        try
+        {
+            // НЕ используем GetHttpClient(), чтобы не тащить старый токен
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Login}");
+
+            // ✅ Помечаем клиента как ТСД: сервер разрешит повторный вход,
+            // выбив предыдущую сессию этой же учётки (вариант D).
+            request.Headers.Add("X-Client-Type", "tsd");
+
+            var json = JsonSerializer.Serialize(new { username, password });
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await _httpClient.SendAsync(request);
+            var content = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 LoginAsync status: {(int)response.StatusCode}");
+
+            if (!response.IsSuccessStatusCode)
+            {
+                Logger.Warning($"⚠️ LoginAsync ошибка: {content}");
+                return null;
+            }
+
+            var loginResponse = JsonSerializer.Deserialize<LoginResponse>(content, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            });
+
+            return loginResponse;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ LoginAsync ошибка: {ex.Message}");
+            return null;
+        }
+    }
+
+    // Возвращает HttpClient с токеном авторизации
+    private async Task<HttpClient> GetHttpClient()
+    {
+        var token = await _secureStorage.GetToken();
+        if (!string.IsNullOrEmpty(token))
+        {
+            _httpClient.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            Logger.Info("🔑 Токен авторизации установлен");
+        }
+        else
+        {
+            // ✅ ИСПРАВЛЕНО: сбрасываем старый токен
+            _httpClient.DefaultRequestHeaders.Authorization = null;
+            Logger.Warning("⚠️ Токен авторизации отсутствует");
+        }
+        return _httpClient;
+    }
+
+    // Проверяет доступность сервера (быстрый таймаут 3 секунды)
+    public async Task<bool> PingServer(int timeoutSeconds = 3)
+    {
+        Logger.Info($"🏓 PingServer: {Constants.ApiBaseUrl}{Constants.ApiEndpoints.Ping}");
+        try
+        {
+            var client = await GetHttpClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            var response = await client.GetAsync(
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Ping}",
+                cts.Token);
+            var result = response.IsSuccessStatusCode;
+            Logger.Info($"🏓 Результат PingServer: {result}, StatusCode: {(int)response.StatusCode}");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ PingServer ошибка: {ex.Message}");
+            return false;
+        }
+    }
+
+    // Выполняет запрос с поддержкой офлайн-режима
+    private async Task<T?> RequestWithOfflineSupport<T>(
+        HttpMethod method,
+        string path,
+        object? data = null,
+        string? operationType = null,
+        string? barcode = null)
+    {
+        Logger.Info($"📤 RequestWithOfflineSupport: method={method}, path={path}, opType={operationType}, barcode={barcode}");
+
+        try
+        {
+            var client = await GetHttpClient();
+            var request = new HttpRequestMessage(method, $"{Constants.ApiBaseUrl}{path}");
+
+            if (data != null)
+            {
+                var json = JsonSerializer.Serialize(data);
+                Logger.Info($"📦 Request body: {json}");
+                request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            }
+
+            var response = await client.SendAsync(request);
+            var content = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+
+            if (response.IsSuccessStatusCode)
+            {
+                Logger.Info($"✅ Request успешен");
+                return JsonSerializer.Deserialize<T>(content);
+            }
+
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                Logger.Warning("⚠️ 401 Unauthorized - очистка токена");
+                await _secureStorage.Clear();
+            }
+
+            throw new Exception($"HTTP {(int)response.StatusCode}: {content}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ RequestWithOfflineSupport ошибка: {ex.Message}");
+
+            if (!string.IsNullOrEmpty(operationType) &&
+                !string.IsNullOrEmpty(barcode))
+            {
+                Logger.Info($"💾 Сохранение транзакции в офлайн: type={operationType}, barcode={barcode}");
+                await _offlineService.SaveTransaction(
+                    operationType: operationType,
+                    barcode: barcode,
+                    payload: data ?? new object(),
+                    deviceId: Constants.DeviceId
+                );
+
+                if (typeof(T) == typeof(Dictionary<string, object>))
+                {
+                    var result = new Dictionary<string, object>
+                    {
+                        ["success"] = false,
+                        ["offline"] = true,
+                        ["message"] = "Операция сохранена для синхронизации"
+                    };
+                    Logger.Info($"✅ Возврат офлайн-результата");
+                    return (T)(object)result;
+                }
+            }
+
+            throw;
+        }
+    }
+
+    // Выполняет POST-запрос с обработкой ответа
+    private async Task<Dictionary<string, object>> ExecutePostRequest(string url, object data)
+    {
+        Logger.Info($"📤 ExecutePostRequest: {url}");
+        try
+        {
+            var client = await GetHttpClient();
+            var json = JsonSerializer.Serialize(data);
+            Logger.Info($"📦 Request body: {json}");
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await client.PostAsync(url, content);
+            var responseContent = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {responseContent?.Substring(0, Math.Min(500, responseContent?.Length ?? 0))}...");
+
+            if (response.IsSuccessStatusCode)
+            {
+                var responseData = JsonSerializer.Deserialize<Dictionary<string, object>>(responseContent);
+                Logger.Info($"✅ POST успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = responseData ?? new Dictionary<string, object>()
+                };
+            }
+
+            Logger.Warning($"⚠️ POST вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {responseContent}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ExecutePostRequest ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    // Выполняет PUT-запрос с обработкой ответа
+    private async Task<Dictionary<string, object>> ExecutePutRequest(string url, object data)
+    {
+        Logger.Info($"📤 ExecutePutRequest: {url}");
+        try
+        {
+            var client = await GetHttpClient();
+            var json = JsonSerializer.Serialize(data);
+            Logger.Info($"📦 Request body: {json}");
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await client.PutAsync(url, content);
+            var responseContent = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {responseContent?.Substring(0, Math.Min(500, responseContent?.Length ?? 0))}...");
+
+            if (response.IsSuccessStatusCode)
+            {
+                var responseData = JsonSerializer.Deserialize<Dictionary<string, object>>(responseContent);
+                Logger.Info($"✅ PUT успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = responseData ?? new Dictionary<string, object>()
+                };
+            }
+
+            Logger.Warning($"⚠️ PUT вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {responseContent}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ExecutePutRequest ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    // Выполняет GET-запрос и возвращает список объектов
+    private async Task<List<T>> ExecuteGetListRequest<T>(string url, Func<Dictionary<string, object>, T> fromJson)
+    {
+        Logger.Info($"📤 ExecuteGetListRequest: {url}");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync(url);
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                Logger.Info($"📥 Response body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+                var data = JsonSerializer.Deserialize<List<Dictionary<string, object>>>(content) 
+                           ?? new List<Dictionary<string, object>>();
+                Logger.Info($"✅ GET список успешен, элементов: {data.Count}");
+                return data.Select(fromJson).ToList();
+            }
+
+            Logger.Warning($"⚠️ GET список вернул ошибку: {(int)response.StatusCode}");
+            return new List<T>();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ExecuteGetListRequest ошибка: {ex.Message}");
+            return new List<T>();
+        }
+    }
+
+    // Выполняет GET-запрос и возвращает один объект
+    private async Task<T?> ExecuteGetSingleRequest<T>(string url, Func<Dictionary<string, object>, T> fromJson)
+    {
+        Logger.Info($"📤 ExecuteGetSingleRequest: {url}");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync(url);
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                Logger.Info($"📥 Response body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(content);
+                if (data != null)
+                {
+                    Logger.Info($"✅ GET одиночный успешен");
+                    return fromJson(data);
+                }
+                Logger.Warning($"⚠️ GET одиночный: данные пустые");
+            }
+            else
+            {
+                Logger.Warning($"⚠️ GET одиночный вернул ошибку: {(int)response.StatusCode}");
+            }
+
+            return default;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ExecuteGetSingleRequest ошибка: {ex.Message}");
+            return default;
+        }
+    }
+
+    // ============================================================
+    // ОПЕРАЦИИ ТСД
+    // ============================================================
+
+    public async Task<Dictionary<string, object>> StartOperation(string operationType, string deviceId, string? context = null)
+    {
+        Logger.Info($"📤 StartOperation: operationType={operationType}, deviceId={deviceId}");
+        var result = await RequestWithOfflineSupport<Dictionary<string, object>>(
+            HttpMethod.Post,
+            Constants.ApiEndpoints.StartOperation,
+            new { operationType, context },
+            "start_operation",
+            operationType
+        );
+
+        return result ?? new Dictionary<string, object>();
+    }
+
+    public async Task<Dictionary<string, object>> ScanBarcode(string barcode, string deviceId, int? quantity = null, string? comment = null)
+    {
+        Logger.Info($"📤 ScanBarcode: barcode={barcode}, deviceId={deviceId}, quantity={quantity}");
+        var result = await RequestWithOfflineSupport<Dictionary<string, object>>(
+            HttpMethod.Post,
+            Constants.ApiEndpoints.Scan,
+            new { barcode, deviceId, quantity, comment },
+            "scan",
+            barcode
+        );
+
+        return result ?? new Dictionary<string, object>();
+    }
+
+    public async Task<Dictionary<string, object>> ConfirmOperation(string deviceId, string? comment = null)
+    {
+        Logger.Info($"📤 ConfirmOperation: deviceId={deviceId}");
+        var result = await RequestWithOfflineSupport<Dictionary<string, object>>(
+            HttpMethod.Post,
+            Constants.ApiEndpoints.ConfirmOperation,
+            new { comment },
+            "confirm_operation",
+            "confirm"
+        );
+
+        return result ?? new Dictionary<string, object>();
+    }
+
+    public async Task<Dictionary<string, object>> EndOperation(string deviceId)
+    {
+        Logger.Info($"📤 EndOperation: deviceId={deviceId}");
+        var result = await RequestWithOfflineSupport<Dictionary<string, object>>(
+            HttpMethod.Post,
+            Constants.ApiEndpoints.EndOperation,
+            new { },
+            "end_operation",
+            "end"
+        );
+
+        return result ?? new Dictionary<string, object>();
+    }
+
+    // ============================================================
+    // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ДЛЯ БЕЗОПАСНОГО ИЗВЛЕЧЕНИЯ
+    // ============================================================
+
+    private string? ExtractStringValue(object? value)
+    {
+        if (value == null)
+            return null;
+        
+        if (value is string str)
+            return str;
+        
+        if (value is JsonElement jsonElement)
+        {
+            if (jsonElement.ValueKind == JsonValueKind.String)
+                return jsonElement.GetString();
+            if (jsonElement.ValueKind == JsonValueKind.Number)
+                return jsonElement.GetInt32().ToString();
+            return jsonElement.ToString();
+        }
+        
+        return value.ToString();
+    }
+
+    private int ExtractIntValue(object? value, int defaultValue = 0)
+    {
+        if (value == null)
+            return defaultValue;
+        
+        if (value is int i)
+            return i;
+        
+        if (value is long l)
+            return (int)l;
+        
+        if (value is double d)
+            return (int)d;
+        
+        if (value is string str && int.TryParse(str, out var parsed))
+            return parsed;
+        
+        if (value is JsonElement jsonElement)
+        {
+            if (jsonElement.ValueKind == JsonValueKind.Number)
+                return jsonElement.GetInt32();
+            if (jsonElement.ValueKind == JsonValueKind.String)
+            {
+                var strVal = jsonElement.GetString();
+                if (int.TryParse(strVal, out var parsed2))
+                    return parsed2;
+            }
+        }
+        
+        return defaultValue;
+    }
+    // ============================================================
+    // МЕТОДЫ ДЛЯ ИНВЕНТАРИЗАЦИИ И УПРАВЛЕНИЯ КОРОБКАМИ
+    // ============================================================
+
+    public async Task<Dictionary<string, object>> UpdateBoxQuantityOnly(string boxId, int newQuantity)
+    {
+        Logger.Info($"📤 UpdateBoxQuantityOnly: boxId={boxId}, newQuantity={newQuantity}");
+        return await ExecutePutRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/{boxId}/quantity",
+            new { quantity = newQuantity }
+        );
+    }
+
+    public async Task<Dictionary<string, object>> MoveBox(string boxId, string targetLocation)
+    {
+        Logger.Info($"📤 MoveBox: boxId={boxId}, targetLocation={targetLocation}");
+        return await ExecutePutRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/{boxId}/move",
+            new { locationCode = targetLocation }
+        );
+    }
+
+    public async Task<List<Box>> GetBoxesByLocation(string locationCode)
+    {
+        Logger.Info($"📤 GetBoxesByLocation: locationCode={locationCode}");
+        return await ExecuteGetListRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/location/{locationCode}",
+            Box.FromJson
+        );
+    }
+
+    public async Task<Box?> FindBoxByBarcode(string barcode)
+    {
+        Logger.Info($"📤 FindBoxByBarcode: barcode={barcode}");
+        return await ExecuteGetSingleRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/barcode/{barcode}",
+            Box.FromJson
+        );
+    }
+
+    public async Task<Dictionary<string, object>?> GetLocationInfo(string locationCode)
+    {
+        Logger.Info($"📤 GetLocationInfo: locationCode={locationCode}");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}/api/locations/{locationCode}");
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                Logger.Info($"📥 Response body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+                return JsonSerializer.Deserialize<Dictionary<string, object>>(content);
+            }
+
+            Logger.Warning($"⚠️ GetLocationInfo вернул ошибку: {(int)response.StatusCode}");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetLocationInfo ошибка: {ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task<Dictionary<string, object>> GetServerStatus()
+    {
+        Logger.Info($"📤 GetServerStatus");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Ping}");
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}");
+            
+            return new Dictionary<string, object>
+            {
+                ["online"] = response.IsSuccessStatusCode,
+                ["statusCode"] = (int)response.StatusCode,
+                ["serverUrl"] = Constants.ApiBaseUrl
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetServerStatus ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["online"] = false,
+                ["error"] = ex.Message,
+                ["serverUrl"] = Constants.ApiBaseUrl
+            };
+        }
+    }
+
+    public async Task<bool> SendHeartbeat()
+    {
+        Logger.Info($"📤 SendHeartbeat");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.PostAsync($"{Constants.ApiBaseUrl}/api/heartbeat", null);
+            var result = response.IsSuccessStatusCode;
+            Logger.Info($"📥 SendHeartbeat результат: {result}");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ SendHeartbeat ошибка: {ex.Message}");
+            return false;
+        }
+    }
+
+    public async Task<List<Product>> GetAllProducts()
+    {
+        Logger.Info($"📤 GetAllProducts");
+        return await ExecuteGetListRequest(
+            $"{Constants.ApiBaseUrl}/api/products",
+            Product.FromJson
+        );
+    }
+
+    public async Task<List<Location>> GetAllLocations()
+    {
+        Logger.Info($"📤 GetAllLocations");
+        return await ExecuteGetListRequest(
+            $"{Constants.ApiBaseUrl}/api/locations",
+            Location.FromJson
+        );
+    }
+
+    // ============================================================
+    // ✅ ИСПРАВЛЕНО: синхронизация продуктов/локаций через _dbHelper
+    // ============================================================
+
+    public async Task<bool> SyncProducts()
+    {
+        Logger.Info($"📤 SyncProducts: НАЧАЛО");
+        try
+        {
+            var products = await GetAllProducts();
+            Logger.Info($"📋 Получено {products.Count} продуктов");
+            if (products.Count > 0)
+            {
+                var productCache = products.Select(p => new ProductCache
+                {
+                    product_id = p.Id,
+                    ean13 = p.Ean13,
+                    name = p.Name,
+                    short_name = p.ShortName,
+                    onec_guid = p.OneCGuid,
+                    barcode = p.Barcode,
+                    created_at = p.CreatedAt,
+                    updated_at = p.UpdatedAt
+                }).ToList();
+
+                await _dbHelper.SyncProducts(productCache); // ✅ через DI
+                Logger.Info($"✅ Синхронизировано {productCache.Count} продуктов");
+                return true;
+            }
+            Logger.Warning($"⚠️ Продукты не получены");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ SyncProducts ошибка: {ex.Message}");
+            return false;
+        }
+    }
+
+    public async Task<bool> SyncLocations()
+    {
+        Logger.Info($"📤 SyncLocations: НАЧАЛО");
+        try
+        {
+            var locations = await GetAllLocations();
+            Logger.Info($"📋 Получено {locations.Count} локаций");
+            if (locations.Count > 0)
+            {
+                var locationCache = locations.Select(l => new LocationCache
+                {
+                    location_id = l.Id,
+                    code = l.Code,
+                    name = l.Name,
+                    barcode = l.Barcode,
+                    is_active = l.IsActive ? 1 : 0,
+                    created_at = l.CreatedAt
+                }).ToList();
+
+                await _dbHelper.SyncLocations(locationCache); // ✅ через DI
+                Logger.Info($"✅ Синхронизировано {locationCache.Count} локаций");
+                return true;
+            }
+            Logger.Warning($"⚠️ Локации не получены");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ SyncLocations ошибка: {ex.Message}");
+            return false;
+        }
+    }
+
+    public async Task<Dictionary<string, object>> CreateBox(
+        string ean13, 
+        int quantity, 
+        string grade,
+        int boxNumber,
+        string locationCode = "UNKNOWN")
+    {
+        Logger.Info($"📤 CreateBox: ean13={ean13}, quantity={quantity}, grade={grade}, boxNumber={boxNumber}, location={locationCode}");
+        return await ExecutePostRequest(
+            $"{Constants.ApiBaseUrl}/api/barcodes/create-box",
+            new
+            {
+                ean13 = ean13,
+                quantity = quantity,
+                grade = grade,
+                boxNumber = boxNumber,
+                locationCode = locationCode
+            }
+        );
+    }
+
+    public async Task<Box?> GetBoxByBarcode(string barcode)
+    {
+        Logger.Info($"📤 GetBoxByBarcode: barcode={barcode}");
+        return await ExecuteGetSingleRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/by-barcode/{barcode}",
+            Box.FromJson
+        );
+    }
+
+    public async Task<Box?> GetBoxById(string boxId)
+    {
+        Logger.Info($"📤 GetBoxById: boxId={boxId}");
+        return await ExecuteGetSingleRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/{boxId}",
+            Box.FromJson
+        );
+    }
+
+    public async Task<List<Box>> GetAllBoxes()
+    {
+        Logger.Info($"📤 GetAllBoxes");
+        return await ExecuteGetListRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes",
+            Box.FromJson
+        );
+    }
+
+    public async Task<Dictionary<string, object>> ReserveBox(string boxId)
+    {
+        Logger.Info($"📤 ReserveBox: boxId={boxId}");
+        return await ExecutePostRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/reserve",
+            new { boxId = boxId }
+        );
+    }
+
+    // ============================================================
+    // ОТГРУЗКА С ПОДДЕРЖКОЙ ОФЛАЙН (исправленная версия)
+    // ============================================================
+
+    //ShipBox — ОСНОВНОЙ (для UI, создает транзакцию)
+    public async Task<Dictionary<string, object>> ShipBox(
+        string boxId, 
+        string? comment = null,
+        bool createOfflineTransaction = true)
+    {
+        Logger.Info($"📤 ShipBox: boxId={boxId}, comment={comment}, createOfflineTransaction={createOfflineTransaction}");
+        try
+        {
+            var client = await GetHttpClient();
+            
+            // ✅ Сервер ожидает { "boxId": "guid" }
+            var request = new { boxId = boxId };
+            var json = JsonSerializer.Serialize(request);
+            Logger.Info($"📦 Request body: {json}");
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}/api/boxes/{boxId}/ship",
+                content
+            );
+            
+            var responseContent = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {responseContent?.Substring(0, Math.Min(500, responseContent?.Length ?? 0))}...");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(responseContent);
+                Logger.Info($"✅ ShipBox успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = data ?? new Dictionary<string, object>()
+                };
+            }
+            
+            // Если ошибка и нужно сохранить офлайн
+            if (createOfflineTransaction)
+            {
+                Logger.Info($"💾 Сохранение ShipBox в офлайн: boxId={boxId}");
+                await _offlineService.SaveTransaction(
+                    operationType: "Shipping",
+                    barcode: boxId,
+                    payload: new { boxId = boxId, comment = comment },
+                    deviceId: Constants.DeviceId
+                );
+            }
+            
+            Logger.Warning($"⚠️ ShipBox вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {responseContent}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ShipBox ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    //ConsumeBox — ОСНОВНОЙ (для UI, создает транзакцию)
+    public async Task<Dictionary<string, object>> ConsumeBox(
+        string boxId, 
+        int quantity, 
+        string? comment = null,
+        bool createOfflineTransaction = true)
+    {
+        Logger.Info($"📤 ConsumeBox: boxId={boxId}, quantity={quantity}, comment={comment}, createOfflineTransaction={createOfflineTransaction}");
+        try
+        {
+            var request = new Dictionary<string, object>
+            {
+                ["boxId"] = boxId,
+                ["quantity"] = quantity
+            };
+            
+            if (!string.IsNullOrEmpty(comment))
+            {
+                request["comment"] = comment;
+            }
+            
+            var result = await RequestWithOfflineSupport<Dictionary<string, object>>(
+                HttpMethod.Post,
+                "/api/boxes/consume",
+                request,
+                createOfflineTransaction ? "Shipping" : null,
+                createOfflineTransaction ? boxId : null
+            );
+            
+            return result ?? new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = "Не удалось выполнить списание"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ConsumeBox ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    //ShipBoxInternal — ВНУТРЕННИЙ (БЕЗ создания транзакции)
+    public async Task<Dictionary<string, object>> ShipBoxInternal(string boxId, string? comment = null)
+    {
+        Logger.Info($"📤 ShipBoxInternal: boxId={boxId}, comment={comment}");
+        try
+        {
+            var client = await GetHttpClient();
+            
+            // ✅ Сервер ожидает { "boxId": "guid" }
+            //var request = new { boxId = boxId };
+            //var request = comment ?? "";
+            var json = JsonSerializer.Serialize(comment ?? "");
+            Logger.Info($"📦 Request body: {json}");
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}/api/boxes/{boxId}/ship",
+                content
+            );
+            
+            var responseContent = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {responseContent?.Substring(0, Math.Min(500, responseContent?.Length ?? 0))}...");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(responseContent);
+                Logger.Info($"✅ ShipBoxInternal успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = data ?? new Dictionary<string, object>()
+                };
+            }
+            
+            Logger.Warning($"⚠️ ShipBoxInternal вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {responseContent}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ShipBoxInternal ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    //ConsumeBoxInternal — ВНУТРЕННИЙ (БЕЗ создания транзакции)
+    public async Task<Dictionary<string, object>> ConsumeBoxInternal(
+        string boxId, 
+        int quantity, 
+        string? comment = null)
+    {
+        Logger.Info($"📤 ConsumeBoxInternal: boxId={boxId}, quantity={quantity}, comment={comment}");
+        try
+        {
+            var client = await GetHttpClient();
+            var request = new Dictionary<string, object>
+            {
+                ["boxId"] = boxId,
+                ["quantity"] = quantity
+            };
+            
+            if (!string.IsNullOrEmpty(comment))
+            {
+                request["comment"] = comment;
+            }
+            
+            var json = JsonSerializer.Serialize(request);
+            Logger.Info($"📦 Request body: {json}");
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}/api/boxes/consume",
+                content
+            );
+            
+            var responseContent = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {responseContent?.Substring(0, Math.Min(500, responseContent?.Length ?? 0))}...");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(responseContent);
+                Logger.Info($"✅ ConsumeBoxInternal успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = data ?? new Dictionary<string, object>()
+                };
+            }
+            
+            Logger.Warning($"⚠️ ConsumeBoxInternal вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {responseContent}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ConsumeBoxInternal ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    //  НОВЫЙ МЕТОД: обновление количества коробки
+    public async Task<Dictionary<string, object>> UpdateBoxQuantity(string boxId, int quantity, string? comment = null)
+    {
+        Logger.Info($"📤 UpdateBoxQuantity: boxId={boxId}, quantity={quantity}, comment={comment}");
+        try
+        {
+            var request = new Dictionary<string, object>
+            {
+                ["quantity"] = quantity
+            };
+            
+            if (!string.IsNullOrEmpty(comment))
+            {
+                request["comment"] = comment;
+            }
+            
+            return await ExecutePutRequest(
+                $"{Constants.ApiBaseUrl}/api/boxes/{boxId}/quantity",
+                request
+            );
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ UpdateBoxQuantity ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    public async Task<Box?> GetBoxByNumber(int boxNumber)
+    {
+        Logger.Info($"📤 GetBoxByNumber: boxNumber={boxNumber}");
+        return await ExecuteGetSingleRequest(
+            $"{Constants.ApiBaseUrl}/api/boxes/by-number/{boxNumber}",
+            Box.FromJson
+        );
+    }
+
+    public async Task<Dictionary<string, object>> CheckBoxNumber(int boxNumber)
+    {
+        Logger.Info($"📤 CheckBoxNumber: boxNumber={boxNumber}");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync(
+                $"{Constants.ApiBaseUrl}/api/barcodes/check-box-number/{boxNumber}"
+            );
+            
+            var content = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(content);
+                Logger.Info($"✅ CheckBoxNumber успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = data ?? new Dictionary<string, object>()
+                };
+            }
+            
+            Logger.Warning($"⚠️ CheckBoxNumber вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {content}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ CheckBoxNumber ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    public async Task<Dictionary<string, object>> GetNextFreeBoxNumber()
+    {
+        Logger.Info($"📤 GetNextFreeBoxNumber");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync(
+                $"{Constants.ApiBaseUrl}/api/barcodes/next-free-box-number"
+            );
+            
+            var content = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(content);
+                Logger.Info($"✅ GetNextFreeBoxNumber успешен");
+                return new Dictionary<string, object>
+                {
+                    ["success"] = true,
+                    ["data"] = data ?? new Dictionary<string, object>()
+                };
+            }
+            
+            Logger.Warning($"⚠️ GetNextFreeBoxNumber вернул ошибку: {(int)response.StatusCode}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = $"HTTP {(int)response.StatusCode}: {content}"
+            };
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetNextFreeBoxNumber ошибка: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["message"] = ex.Message
+            };
+        }
+    }
+
+    // ============================================================
+    // МЕТОДЫ ДЛЯ СИНХРОНИЗАЦИИ
+    // ============================================================
+
+    // 1.2. Получение timestamp последнего изменения
+    public async Task<DateTime> GetServerLastChanged()
+    {
+        Logger.Info($"📤 GetServerLastChanged");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}/api/tsd/last-changed");
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                Logger.Info($"📥 Response body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+                var data = JsonSerializer.Deserialize<Dictionary<string, object>>(content);
+                if (data != null && data.TryGetValue("lastChanged", out var value))
+                {
+                    if (value is long longValue)
+                    {
+                        var result = DateTimeOffset.FromUnixTimeMilliseconds(longValue).UtcDateTime;
+                        Logger.Info($"✅ GetServerLastChanged: {result}");
+                        return result;
+                    }
+                    if (value is string strValue)
+                    {
+                        if (DateTime.TryParse(strValue, null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt))
+                        {
+                            Logger.Info($"✅ GetServerLastChanged (ISO): {dt.ToUniversalTime()}");
+                            return dt.ToUniversalTime();
+                        }
+                        if (long.TryParse(strValue, out var unixTime))
+                        {
+                            var result = DateTimeOffset.FromUnixTimeMilliseconds(unixTime).UtcDateTime;
+                            Logger.Info($"✅ GetServerLastChanged (Unix): {result}");
+                            return result;
+                        }
+                    }
+                }
+                Logger.Warning($"⚠️ GetServerLastChanged: не удалось распарсить ответ");
+            }
+            else
+            {
+                Logger.Warning($"⚠️ GetServerLastChanged вернул ошибку: {(int)response.StatusCode}");
+            }
+
+            // ✅ БАГ #18: единый fallback
+            return DateTime.MinValue;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetServerLastChanged ошибка: {ex.Message}");
+            return DateTime.MinValue;
+        }
+    }
+
+    // 1.1. Получение всех коробок для синхронизации (уже есть, но проверим)
+    public async Task<List<Box>> GetAllBoxesForSync()
+    {
+        Logger.Info($"📤 GetAllBoxesForSync");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}/api/tsd/boxes/all");
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}");
+            
+            if (response.IsSuccessStatusCode)
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                Logger.Info($"📥 Response body: {content?.Substring(0, Math.Min(500, content?.Length ?? 0))}...");
+                var data = JsonSerializer.Deserialize<List<Dictionary<string, object>>>(content);
+                
+                if (data != null)
+                {
+                    var result = data.Select(Box.FromJson).Where(b => b != null).Cast<Box>().ToList();
+                    Logger.Info($"✅ GetAllBoxesForSync: получено {result.Count} коробок");
+                    return result;
+                }
+                Logger.Warning($"⚠️ GetAllBoxesForSync: данные пустые");
+            }
+            else
+            {
+                Logger.Warning($"⚠️ GetAllBoxesForSync вернул ошибку: {(int)response.StatusCode}");
+            }
+            return new List<Box>();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetAllBoxesForSync ошибка: {ex.Message}");
+            return new List<Box>();
+        }
+    }
+
+    public async Task<SyncBoxesResponse?> SyncBoxes(SyncBoxesRequest request)
+    {
+        Logger.Info($"📤 SyncBoxes: {request.Transactions.Count} транзакций");
+        try
+        {
+            var client = await GetHttpClient();
+            var json = JsonSerializer.Serialize(request, new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+            });
+            Logger.Info($"📦 Request body: {json?.Substring(0, Math.Min(500, json?.Length ?? 0))}...");
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}/api/tsd/sync/boxes",
+                content);
+
+            var responseContent = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 Response status: {(int)response.StatusCode}, body: {responseContent?.Substring(0, Math.Min(800, responseContent?.Length ?? 0))}...");
+
+            if (response.IsSuccessStatusCode)
+            {
+                var result = JsonSerializer.Deserialize<SyncBoxesResponse>(responseContent, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+                Logger.Info($"✅ SyncBoxes успешен: success={result?.SuccessCount}, fail={result?.FailCount}");
+                return result;
+            }
+
+            Logger.Warning($"⚠️ SyncBoxes вернул ошибку: {(int)response.StatusCode}");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ SyncBoxes ошибка: {ex.Message}");
+            return null;
+        }
+    }
+
+    // ============================================================
+    // МЕТОДЫ ДЛЯ ПОЛУЧАТЕЛЕЙ И ЗАКАЗОВ (РАЗДЕЛ 2.4 ТЗ)
+    // ============================================================
+
+    public async Task<List<Customer>?> GetAllCustomers()
+    {
+        Logger.Info("📤 GetAllCustomers");
+        try
+        {
+            var client = await GetHttpClient();
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Customers}");
+            if (!response.IsSuccessStatusCode)
+            {
+                Logger.Warning($"⚠️ GetAllCustomers вернул {(int)response.StatusCode}");
+                return null;
+            }
+
+            var content = await response.Content.ReadAsStringAsync();
+            var dtos = JsonSerializer.Deserialize<List<CustomerApiDto>>(content, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            }) ?? new List<CustomerApiDto>();
+
+            return dtos.Select(d => new Customer
+            {
+                Id = d.Id.ToString(),
+                Name = d.Name,
+                Inn = d.Inn,
+                Phone = d.Phone,
+                IsActive = d.IsActive
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetAllCustomers ошибка: {ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task<List<Order>?> GetReservedOrders()
+    {
+        Logger.Info("📤 GetReservedOrders");
+        try
+        {
+            var client = await GetHttpClient();
+            // Status = 2 (Reserved)
+            var response = await client.GetAsync($"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Orders}?status=2");
+            if (!response.IsSuccessStatusCode)
+            {
+                Logger.Warning($"⚠️ GetReservedOrders вернул {(int)response.StatusCode}");
+                return null;
+            }
+
+            var content = await response.Content.ReadAsStringAsync();
+            var dtos = JsonSerializer.Deserialize<List<OrderApiDto>>(content, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            }) ?? new List<OrderApiDto>();
+
+            return dtos.Select(d => new Order
+            {
+                Id = d.Id.ToString(),
+                Number = d.Number,
+                Status = (OrderStatus)d.Status,
+                CustomerId = d.CustomerId?.ToString(),
+                CustomerName = d.CustomerName,
+                Comment = d.Comment,
+                Lines = d.Lines.Select(l => new OrderLine
+                {
+                    Id = l.Id.ToString(),
+                    OrderId = d.Id.ToString(),
+                    ProductId = l.ProductId.ToString(),
+                    ProductName = l.ProductName,
+                    Ean13 = l.Ean13,
+                    Grade = l.Grade,
+                    PlannedQuantity = l.Quantity,
+                    ReservedQuantity = l.ReservedQuantity
+                }).ToList(),
+                Boxes = d.Boxes
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ GetReservedOrders ошибка: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Завершение отгрузки по плановому заказу: POST /api/orders/{id}/ship
+    /// Возвращает: (Success, IsNetworkError, ErrorMessage)
+    /// </summary>
+    public async Task<(bool Success, bool IsNetworkError, string? ErrorMessage)> ShipOrderAsync(
+        string orderId,
+        List<string> scannedBarcodes)
+    {
+        Logger.Info($"📤 ShipOrderAsync: orderId={orderId}, boxes={scannedBarcodes.Count}");
+        try
+        {
+            var client = await GetHttpClient();
+            var json = JsonSerializer.Serialize(new { scannedBarcodes });
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.Orders}/{orderId}/ship",
+                content);
+
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 ShipOrderAsync status: {(int)response.StatusCode}, body: {responseBody}");
+
+            if (response.IsSuccessStatusCode)
+                return (true, false, null);
+
+            return (false, false, $"HTTP {(int)response.StatusCode}: {responseBody}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ ShipOrderAsync сетевая ошибка: {ex.Message}");
+            return (false, true, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Быстрая отгрузка «с колес» без заказа: POST /api/orders/tsd-quick-ship
+    /// Возвращает: (Success, IsNetworkError, CreatedOrderNumber, ErrorMessage)
+    /// </summary>
+    public async Task<(bool Success, bool IsNetworkError, string? OrderNumber, string? ErrorMessage)> QuickTsdShipAsync(
+        string? customerId,
+        string? comment,
+        List<string> scannedBarcodes)
+    {
+        Logger.Info($"📤 QuickTsdShipAsync: customerId={customerId}, boxes={scannedBarcodes.Count}");
+        try
+        {
+            var client = await GetHttpClient();
+            Guid? parsedCustomerId = Guid.TryParse(customerId, out var g) ? g : null;
+
+            var json = JsonSerializer.Serialize(new
+            {
+                customerId = parsedCustomerId,
+                comment = comment,
+                scannedBarcodes = scannedBarcodes
+            });
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await client.PostAsync(
+                $"{Constants.ApiBaseUrl}{Constants.ApiEndpoints.TsdQuickShip}",
+                content);
+
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Logger.Info($"📥 QuickTsdShipAsync status: {(int)response.StatusCode}, body: {responseBody}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                var dto = JsonSerializer.Deserialize<OrderApiDto>(responseBody, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+                return (true, false, dto?.Number, null);
+            }
+
+            return (false, false, null, $"HTTP {(int)response.StatusCode}: {responseBody}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ QuickTsdShipAsync сетевая ошибка: {ex.Message}");
+            return (false, true, null, ex.Message);
+        }
+    }
+
+    // Best effort: сообщаем серверу, что клиент выходит (если сети нет — молча игнорируем)
+    public async Task Logout()
+    {
+        try
+        {
+            var client = await GetHttpClient();
+            await client.PostAsync($"{Constants.ApiBaseUrl}/api/auth/logout", null);
+            Logger.Info("👋 Logout на сервере выполнен");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning($"⚠️ Logout на сервере не удался: {ex.Message}");
+        }
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: ApiService.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: OfflineService.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Services\OfflineService.cs)
+================================================================================
+
+using System.Text.Json;
+using FlowerWms.Tsd.Helpers;
+using FlowerWms.Tsd.Models;
+
+namespace FlowerWms.Tsd.Services;
+
+// Работа с офлайн-транзакциями
+public class OfflineService
+{
+    private readonly DatabaseHelper _dbHelper;
+
+    // ✅ ИСПРАВЛЕНО: DI через конструктор
+    public OfflineService(DatabaseHelper dbHelper)
+    {
+        _dbHelper = dbHelper;
+        Logger.Info("OfflineService инициализирован");
+    }
+
+    // Сохраняет транзакцию в офлайн-хранилище
+    public async Task<string> SaveTransaction(
+        string operationType,
+        string barcode,
+        object payload,
+        string deviceId,
+        long? createdAt = null)
+    {
+        Logger.Info($"📥 SaveTransaction: operationType={operationType}, barcode={barcode}, deviceId={deviceId}");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var transactionId = $"offline_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid().ToString("N").Substring(0, 8)}";
+            Logger.Info($"📋 Сгенерирован ID: {transactionId}");
+
+            var transaction = new OfflineTransaction
+            {
+                transaction_id = transactionId,
+                operation_type = operationType,
+                barcode = barcode,
+                payload = JsonSerializer.Serialize(payload),
+                device_id = deviceId,
+                created_at = createdAt ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                is_synced = 0,
+                retry_count = 0
+            };
+
+            await db.InsertAsync(transaction);
+            Logger.Info($"✅ Транзакция сохранена: {transactionId}");
+            return transactionId;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка сохранения транзакции: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            throw;
+        }
+    }
+
+    // Возвращает несинхронизированные транзакции
+    public async Task<List<OfflineTransaction>> GetUnsyncedTransactions()
+    {
+        Logger.Info($"🔍 GetUnsyncedTransactions: вызов");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var result = await db.QueryAsync<OfflineTransaction>(
+                "SELECT * FROM offline_transactions WHERE is_synced = 0 ORDER BY created_at ASC"
+            );
+            Logger.Info($"📋 GetUnsyncedTransactions: найдено {result.Count} транзакций");
+            foreach (var tx in result)
+            {
+                Logger.Info($"   - {tx.transaction_id}: {tx.operation_type}, {tx.barcode}, retry={tx.retry_count}");
+            }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка получения транзакций: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return new List<OfflineTransaction>();
+        }
+    }
+
+    // Возвращает количество ожидающих синхронизации транзакций
+    public async Task<int> GetPendingCount()
+    {
+        Logger.Info($"🔍 GetPendingCount: вызов");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var count = await db.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM offline_transactions WHERE is_synced = 0"
+            );
+            Logger.Info($"📊 GetPendingCount: {count}");
+            return count;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка подсчета: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return 0;
+        }
+    }
+
+    // Отмечает транзакцию как синхронизированную
+    public async Task MarkAsSynced(string transactionId)
+    {
+        Logger.Info($"📝 MarkAsSynced: {transactionId}");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            await db.ExecuteAsync(
+                "UPDATE offline_transactions SET is_synced = 1, synced_at = ? WHERE transaction_id = ?",
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                transactionId
+            );
+            Logger.Info($"✅ Транзакция отмечена как синхронизированная: {transactionId}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка обновления: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+        }
+    }
+
+    // Удаляет транзакцию
+    public async Task DeleteTransaction(string transactionId)
+    {
+        Logger.Info($"🗑️ DeleteTransaction: {transactionId}");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            await db.ExecuteAsync(
+                "DELETE FROM offline_transactions WHERE transaction_id = ?",
+                transactionId
+            );
+            Logger.Info($"✅ Транзакция удалена: {transactionId}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка удаления: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            throw;
+        }
+    }
+
+    // Очищает старые синхронизированные транзакции
+    public async Task CleanOldSynced(int olderThanDays = 30)
+    {
+        Logger.Info($"🧹 CleanOldSynced: olderThanDays={olderThanDays}");
+        await _dbHelper.CleanOldData(olderThanDays);
+        Logger.Info($"✅ CleanOldSynced завершен");
+    }
+
+    // Возвращает транзакции с пагинацией
+    public async Task<List<OfflineTransaction>> GetTransactions(int limit = 50, int offset = 0)
+    {
+        Logger.Info($"🔍 GetTransactions: limit={limit}, offset={offset}");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var result = await db.QueryAsync<OfflineTransaction>(
+                "SELECT * FROM offline_transactions ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                limit, offset
+            );
+            Logger.Info($"📋 GetTransactions: найдено {result.Count} транзакций");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка получения транзакций: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return new List<OfflineTransaction>();
+        }
+    }
+
+    // Возвращает все несинхронизированные транзакции (без ограничений)
+    public async Task<List<OfflineTransaction>> GetAllUnsyncedTransactions()
+    {
+        Logger.Info($"🔍 GetAllUnsyncedTransactions: вызов");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var result = await db.QueryAsync<OfflineTransaction>(
+                "SELECT * FROM offline_transactions WHERE is_synced = 0 ORDER BY created_at ASC"
+            );
+            Logger.Info($"📋 GetAllUnsyncedTransactions: найдено {result.Count} транзакций");
+            foreach (var tx in result)
+            {
+                Logger.Info($"   - {tx.transaction_id}: {tx.operation_type}, {tx.barcode}, retry={tx.retry_count}");
+            }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка получения транзакций: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return new List<OfflineTransaction>();
+        }
+    }
+
+    // Возвращает транзакцию по ID
+    public async Task<OfflineTransaction?> GetTransactionById(string transactionId)
+    {
+        Logger.Info($"🔍 GetTransactionById: {transactionId}");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var result = await db.Table<OfflineTransaction>()
+                .FirstOrDefaultAsync(t => t.transaction_id == transactionId);
+            if (result != null)
+            {
+                Logger.Info($"✅ Транзакция найдена: {transactionId}, type={result.operation_type}");
+            }
+            else
+            {
+                Logger.Warning($"⚠️ Транзакция не найдена: {transactionId}");
+            }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка получения транзакции: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return null;
+        }
+    }
+
+    // Получает транзакции с фильтрацией по типу операции
+    public async Task<List<OfflineTransaction>> GetUnsyncedTransactionsByType(string operationType)
+    {
+        Logger.Info($"🔍 GetUnsyncedTransactionsByType: operationType={operationType}");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+            var result = await db.QueryAsync<OfflineTransaction>(
+                "SELECT * FROM offline_transactions WHERE is_synced = 0 AND operation_type = ? ORDER BY created_at ASC",
+                operationType
+            );
+            Logger.Info($"📋 GetUnsyncedTransactionsByType: найдено {result.Count} транзакций для {operationType}");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка получения транзакций: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return new List<OfflineTransaction>();
+        }
+    }
+
+    /// <summary>
+    /// Откатывает изменения, связанные с транзакцией
+    /// </summary>
+    public async Task<bool> RevertTransaction(string transactionId)
+    {
+        Logger.Info($"🔄 RevertTransaction: {transactionId}");
+        try
+        {
+            var transaction = await GetTransactionById(transactionId);
+            if (transaction == null)
+            {
+                Logger.Warning($"⚠️ Транзакция не найдена для отката: {transactionId}");
+                return false;
+            }
+
+            Logger.Info($"📋 Тип транзакции для отката: {transaction.operation_type}, barcode={transaction.barcode}");
+
+            var payload = JsonSerializer.Deserialize<Dictionary<string, object>>(transaction.payload);
+            var barcode = transaction.barcode;
+
+            if (transaction.operation_type == "Receiving")
+            {
+                // ✅ ИСПРАВЛЕНО: учитываем, была ли коробка создана локально
+                var wasCreatedLocally = ExtractBoolValue(payload, "wasCreatedLocally", true);
+                var previousStatus = (BoxStatus)ExtractIntValue(payload, "previousStatus", (int)BoxStatus.Draft);
+
+                if (wasCreatedLocally)
+                {
+                    // Коробка создавалась заново → откат = удалить
+                    Logger.Info($"🗑️ Откат приемки (коробка создавалась локально): удаление {barcode}");
+                    await _dbHelper.DeleteBoxByBarcode(barcode);
+                    Logger.Info($"✅ Откат приемки завершен: удалена коробка {barcode}");
+                }
+                else
+                {
+                    // Коробка уже была → откат = вернуть предыдущий статус
+                    Logger.Info($"🔄 Откат приемки (коробка существовала): возврат статуса {previousStatus} для {barcode}");
+
+                    var box = await _dbHelper.GetBoxByBarcode(barcode);
+                    if (box != null)
+                    {
+                        await _dbHelper.ForceUpdateBoxStatus(
+                            barcode: barcode,
+                            newStatus: previousStatus,
+                            newQuantity: box.current_quantity
+                        );
+                        Logger.Info($"✅ Откат приемки завершен: статус {barcode} -> {previousStatus}");
+                    }
+                    else
+                    {
+                        Logger.Warning($"⚠️ Коробка не найдена для отката: {barcode}");
+                    }
+                }
+            }
+            else if (transaction.operation_type == "Shipping")
+            {
+                // ✅ ИСПРАВЛЕНО: восстанавливаем предыдущий статус
+                var previousStatus = (BoxStatus)ExtractIntValue(payload, "previousStatus", (int)BoxStatus.Active);
+                var previousQuantity = ExtractIntValue(payload, "previousQuantity", 0);
+
+                Logger.Info($"🔄 Откат отгрузки: восстановление {barcode} -> status={previousStatus}, quantity={previousQuantity}");
+
+                var box = await _dbHelper.GetBoxByBarcode(barcode);
+                if (box != null)
+                {
+                    // Если previousQuantity не сохранён (старая транзакция), считаем из shippedQuantity
+                    if (previousQuantity <= 0)
+                    {
+                        var shippedQuantity = ExtractIntValue(payload, "quantity", 0);
+                        previousQuantity = box.current_quantity + shippedQuantity;
+                        Logger.Info($"📊 previousQuantity не задан, вычислено: {previousQuantity} (текущее {box.current_quantity} + отгружено {shippedQuantity})");
+                    }
+
+                    await _dbHelper.ForceUpdateBoxStatus(
+                        barcode: barcode,
+                        newStatus: previousStatus,
+                        newQuantity: previousQuantity
+                    );
+                    Logger.Info($"✅ Откат отгрузки завершен: {barcode} -> status={previousStatus}, qty={previousQuantity}");
+                }
+                else
+                {
+                    // ✅ Коробка была удалена из кэша после отгрузки (стала архивной).
+                    //    Восстанавливаем её из payload.
+                    Logger.Info($"♻️ Коробка не найдена — восстанавливаем из payload: {barcode}");
+
+                    var boxId = ExtractStringValue(payload, "boxId") ?? barcode;
+                    var boxNumber = ExtractIntValue(payload, "boxNumber", 0);
+                    var ean13 = ExtractStringValue(payload, "ean13") ?? "";
+                    var productName = ExtractStringValue(payload, "productName") ?? "Неизвестный товар";
+                    var grade = ExtractStringValue(payload, "grade") ?? "Premium";
+
+                    if (previousQuantity <= 0)
+                    {
+                        var shippedQuantity = ExtractIntValue(payload, "quantity", 0);
+                        previousQuantity = shippedQuantity;
+                        Logger.Info($"📊 previousQuantity не задан, взято из payload: {previousQuantity}");
+                    }
+
+                    var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    var restoredBox = new BoxCache
+                    {
+                        barcode = barcode,
+                        box_id = boxId,
+                        box_number = boxNumber,
+                        grade = grade,
+                        initial_quantity = previousQuantity,
+                        current_quantity = previousQuantity,
+                        product_id = string.Empty,
+                        product_name = productName,
+                        product_ean13 = ean13,
+                        location_code = "UNKNOWN",
+                        status = previousStatus,
+                        created_at = now,
+                        updated_at = now
+                    };
+
+                    await _dbHelper.InsertBox(restoredBox);
+                    Logger.Info($"✅ Коробка восстановлена из payload: {barcode} -> status={previousStatus}, qty={previousQuantity}");
+                }
+            }
+			else if (transaction.operation_type == "OrderShipment")
+            {
+                using var doc = JsonDocument.Parse(transaction.payload);
+                var root = doc.RootElement;
+
+                // 1. Восстанавливаем коробки в boxes_cache
+                if (root.TryGetProperty("boxes", out var boxesArr) && boxesArr.ValueKind == JsonValueKind.Array)
+                {
+                    var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    foreach (var b in boxesArr.EnumerateArray())
+                    {
+                        var bc = b.TryGetProperty("barcode", out var bcEl) ? bcEl.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(bc)) continue;
+
+                        int prevQty = b.TryGetProperty("previousQuantity", out var pqEl) ? pqEl.GetInt32() : 0;
+                        var prevStatus = b.TryGetProperty("previousStatus", out var psEl)
+                            ? (BoxStatus)psEl.GetInt32()
+                            : BoxStatus.Reserved;
+
+                        var existing = await _dbHelper.GetBoxByBarcode(bc);
+                        if (existing != null)
+                        {
+                            await _dbHelper.ForceUpdateBoxStatus(bc, prevStatus, prevQty);
+                        }
+                        else
+                        {
+                            await _dbHelper.InsertBox(new BoxCache
+                            {
+                                barcode = bc,
+                                box_id = b.TryGetProperty("boxId", out var idEl) ? idEl.GetString() ?? bc : bc,
+                                box_number = b.TryGetProperty("boxNumber", out var numEl) ? numEl.GetInt32() : 0,
+                                grade = b.TryGetProperty("grade", out var grEl) ? grEl.GetString() ?? "Premium" : "Premium",
+                                initial_quantity = prevQty,
+                                current_quantity = prevQty,
+                                product_id = string.Empty,
+                                product_name = b.TryGetProperty("productName", out var pnEl) ? pnEl.GetString() ?? "" : "",
+                                product_ean13 = b.TryGetProperty("ean13", out var eanEl) ? eanEl.GetString() ?? "" : "",
+                                order_id = b.TryGetProperty("orderId", out var oidEl) ? oidEl.GetString() : null,
+                                location_code = "UNKNOWN",
+                                status = prevStatus,
+                                created_at = now,
+                                updated_at = now
+                            });
+                        }
+                    }
+                }
+
+                // 2. Восстанавливаем сам заказ, его строки и привязанные коробки
+                var orderId = root.TryGetProperty("orderId", out var orderIdEl) ? orderIdEl.GetString() : null;
+                var orderNumber = root.TryGetProperty("orderNumber", out var orderNumEl) ? orderNumEl.GetString() : transaction.barcode;
+                if (!string.IsNullOrWhiteSpace(orderId))
+                {
+                    var orderCache = new OrderCache
+                    {
+                        order_id = orderId,
+                        number = orderNumber ?? string.Empty,
+                        status = (int)OrderStatus.Reserved,
+                        customer_id = root.TryGetProperty("customerId", out var cidEl) ? cidEl.GetString() : null,
+                        customer_name = root.TryGetProperty("customerName", out var cnEl) ? cnEl.GetString() : null,
+                        comment = root.TryGetProperty("comment", out var cmtEl) ? cmtEl.GetString() : null,
+                        updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    };
+
+                    var lineCaches = new List<OrderLineCache>();
+                    if (root.TryGetProperty("lines", out var linesArr) && linesArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var l in linesArr.EnumerateArray())
+                        {
+                            lineCaches.Add(new OrderLineCache
+                            {
+                                line_id = l.TryGetProperty("id", out var lid) ? lid.GetString() ?? "" : "",
+                                order_id = orderId,
+                                product_id = l.TryGetProperty("productId", out var pid) ? pid.GetString() ?? "" : "",
+                                product_name = l.TryGetProperty("productName", out var pn) ? pn.GetString() ?? "" : "",
+                                ean13 = l.TryGetProperty("ean13", out var ean) ? ean.GetString() ?? "" : "",
+                                grade = l.TryGetProperty("grade", out var gr) ? gr.GetString() ?? "Premium" : "Premium",
+                                planned_quantity = l.TryGetProperty("plannedQuantity", out var pq) ? pq.GetInt32() : 0,
+                                reserved_quantity = l.TryGetProperty("reservedQuantity", out var rq) ? rq.GetInt32() : 0
+                            });
+                        }
+                    }
+
+                    var boxCaches = new List<OrderBoxCache>();
+                    if (root.TryGetProperty("orderBoxes", out var obArr) && obArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var ob in obArr.EnumerateArray())
+                        {
+                            boxCaches.Add(new OrderBoxCache
+                            {
+                                box_id = ob.TryGetProperty("id", out var bid) ? bid.GetString() ?? "" : "",
+                                order_id = orderId,
+                                barcode = ob.TryGetProperty("barcode", out var bc) ? bc.GetString() ?? "" : "",
+                                box_number = ob.TryGetProperty("boxNumber", out var bn) ? bn.GetInt32() : 0,
+                                product_name = ob.TryGetProperty("productName", out var pn) ? pn.GetString() ?? "" : "",
+                                grade = ob.TryGetProperty("grade", out var gr) ? gr.GetString() ?? "Premium" : "Premium",
+                                quantity = ob.TryGetProperty("quantity", out var q) ? q.GetInt32() : 0,
+                                reserved_quantity = ob.TryGetProperty("reservedQuantity", out var rq) ? rq.GetInt32() : 0,
+                                location_code = ob.TryGetProperty("locationCode", out var lc) ? lc.GetString() ?? "" : ""
+                            });
+                        }
+                    }
+
+                    await _dbHelper.RestoreOrderToCache(orderCache, lineCaches, boxCaches);
+                }
+
+                Logger.Info($"✅ Откат офлайн-отгрузки заказа {orderNumber} завершён");
+            }
+            else
+            {
+                Logger.Warning($"⚠️ Неизвестный тип операции для отката: {transaction.operation_type}");
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка отката транзакции: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return false;
+        }
+    }
+
+    // ✅ Локальные helper'ы (можно вынести в общий класс)
+    private static int ExtractIntValue(Dictionary<string, object>? payload, string key, int defaultValue = 0)
+    {
+        if (payload == null || !payload.TryGetValue(key, out var value))
+            return defaultValue;
+
+        if (value == null) return defaultValue;
+        if (value is int i) return i;
+        if (value is long l) return (int)l;
+        if (value is double d) return (int)d;
+        if (value is string str && int.TryParse(str, out var parsed)) return parsed;
+
+        if (value is System.Text.Json.JsonElement je)
+        {
+            if (je.ValueKind == System.Text.Json.JsonValueKind.Number)
+                return je.GetInt32();
+            if (je.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var s = je.GetString();
+                if (int.TryParse(s, out var p)) return p;
+            }
+        }
+
+        return defaultValue;
+    }
+
+    private static bool ExtractBoolValue(Dictionary<string, object>? payload, string key, bool defaultValue = false)
+    {
+        if (payload == null || !payload.TryGetValue(key, out var value))
+            return defaultValue;
+
+        if (value == null) return defaultValue;
+        if (value is bool b) return b;
+        if (value is string str && bool.TryParse(str, out var parsed)) return parsed;
+
+        if (value is System.Text.Json.JsonElement je)
+        {
+            if (je.ValueKind == System.Text.Json.JsonValueKind.True) return true;
+            if (je.ValueKind == System.Text.Json.JsonValueKind.False) return false;
+            if (je.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var s = je.GetString();
+                if (bool.TryParse(s, out var p)) return p;
+            }
+        }
+
+        return defaultValue;
+    }
+
+    private static string? ExtractStringValue(Dictionary<string, object>? payload, string key)
+    {
+        if (payload == null || !payload.TryGetValue(key, out var value))
+            return null;
+
+        if (value == null) return null;
+        if (value is string s) return s;
+
+        if (value is System.Text.Json.JsonElement je)
+        {
+            if (je.ValueKind == System.Text.Json.JsonValueKind.String)
+                return je.GetString();
+            return je.ToString();
+        }
+
+        return value.ToString();
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: OfflineService.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: SyncQueueService.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Services\SyncQueueService.cs)
+================================================================================
+
+using System.Text.Json;
+using FlowerWms.Tsd.Helpers;
+using FlowerWms.Tsd.Models;
+
+namespace FlowerWms.Tsd.Services;
+
+// Очередь синхронизации
+public class SyncQueueService : IDisposable
+{
+    private readonly DatabaseHelper _dbHelper;
+    private readonly ApiService _apiService;
+    private readonly OfflineService _offlineService;
+    private readonly System.Timers.Timer? _autoSyncTimer;
+    private bool _disposed;
+    private int _isProcessingFlag;   // ✅ БАГ #6: Interlocked вместо bool
+
+    public event EventHandler<int>? PendingCountChanged;
+    public event EventHandler<bool>? SyncStatusChanged;
+
+    public SyncQueueService(
+        DatabaseHelper dbHelper,
+        ApiService apiService,
+        OfflineService offlineService)
+    {
+        _dbHelper = dbHelper;
+        _apiService = apiService;
+        _offlineService = offlineService;
+
+        Logger.Info("SyncQueueService инициализирован");
+    }
+
+    public async Task EnqueueAsync(string operationType, string barcode, object payload, string deviceId, long? createdAt = null)
+    {
+        Logger.Info($"📥 EnqueueAsync: operationType={operationType}, barcode={barcode}, deviceId={deviceId}");
+        Logger.Info($"📦 Payload: {JsonSerializer.Serialize(payload)}");
+
+        try
+        {
+            var transactionId = await _offlineService.SaveTransaction(
+                operationType,
+                barcode,
+                payload,
+                deviceId,
+                createdAt
+            );
+
+            var pendingCount = await _offlineService.GetPendingCount();
+            PendingCountChanged?.Invoke(this, pendingCount);
+
+            Logger.Info($"✅ Транзакция добавлена в очередь: {transactionId}, тип: {operationType}, pending={pendingCount}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка добавления в очередь: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            throw;
+        }
+    }
+
+    public async Task<int> GetPendingCount()
+    {
+        Logger.Info($"🔍 GetPendingCount: вызов");
+        var count = await _offlineService.GetPendingCount();
+        Logger.Info($"📊 GetPendingCount: {count}");
+        return count;
+    }
+
+    // ============================================================
+    // ✅ УПРОЩЁННАЯ ЛОГИКА (ручная синхронизация)
+    //
+    // Сценарий 1 (нет связи)     → response == null → исключение,
+    //                              транзакции НЕ трогаем
+    // Сценарий 2 (сервер лежит)  → response == null → исключение,
+    //                              транзакции НЕ трогаем
+    // Сценарий 3 (бизнес-ошибка) → сервер ответил:
+    //                              Success         → удаляем
+    //                              ProblemBoxCreated → удаляем
+    //                              иначе           → НЕ трогаем
+    // ============================================================
+    public async Task ProcessQueueAsync()
+    {
+        Logger.Info($"🔄 НАЧАЛО ProcessQueueAsync");
+
+        if (Interlocked.CompareExchange(ref _isProcessingFlag, 1, 0) != 0)
+        {
+            Logger.Info("⚠️ Обработка очереди уже выполняется");
+            return;
+        }
+
+        try
+        {
+            SyncStatusChanged?.Invoke(this, true);
+
+            var operations = await _offlineService.GetUnsyncedTransactions();
+            Logger.Info($"📋 Получено {operations.Count} транзакций");
+
+            if (!operations.Any())
+            {
+                Logger.Info("✅ Нет операций для синхронизации");
+                return;
+            }
+
+            // ✅ TC-021: сначала ВСЕ приёмки, потом ВСЕ отгрузки (коробочные).
+            // Заказные отгрузки (OrderShipment / QuickOrderShipment) обрабатываем отдельно ниже.
+            var receiving = operations
+                .Where(o => o.operation_type == "Receiving")
+                .OrderBy(o => o.created_at)
+                .ToList();
+
+            var shipping = operations
+                .Where(o => o.operation_type == "Shipping")
+                .OrderBy(o => o.created_at)
+                .ToList();
+
+            var orderShipments = operations
+                .Where(o => o.operation_type == "OrderShipment" || o.operation_type == "QuickOrderShipment")
+                .OrderBy(o => o.created_at)
+                .ToList();
+
+            var ordered = receiving.Concat(shipping).ToList();
+
+            Logger.Info($"📋 Порядок отправки: Receiving={receiving.Count}, Shipping={shipping.Count}, Orders={orderShipments.Count}");
+            foreach (var o in ordered)
+                Logger.Info($"   → {o.transaction_id}: {o.operation_type}, created_at={o.created_at}");
+
+            // ✅ 1. Собираем ВСЕ коробочные транзакции в один запрос
+            var request = new SyncBoxesRequest();
+            foreach (var op in ordered)
+            {
+                Dictionary<string, object> payload;
+                try
+                {
+                    payload = JsonSerializer.Deserialize<Dictionary<string, object>>(op.payload)
+                            ?? new Dictionary<string, object>();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"❌ Не удалось распарсить payload {op.transaction_id}: {ex.Message}");
+                    // ✅ Невалидный payload — оставляем транзакцию,
+                    //    оператор разберётся вручную (кнопка ✕ в UI)
+                    continue;
+                }
+
+                // ✅ Локация берётся из boxes_cache — единственного источника правды.
+                var boxCache = await _dbHelper.GetBoxByBarcode(op.barcode);
+                var locationCode = boxCache?.location_code
+                                ?? ExtractString(payload, "locationCode")
+                                ?? ExtractString(payload, "LocationCode")
+                                ?? "UNKNOWN";
+
+                request.Transactions.Add(new TransactionSyncDto
+                {
+                    TransactionId = op.transaction_id,
+                    OperationType = op.operation_type,
+                    Barcode = op.barcode,
+                    LocationCode = locationCode,
+                    Payload = payload,
+                    CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(op.created_at).UtcDateTime
+                });
+            }
+
+            if (!request.Transactions.Any() && !orderShipments.Any())
+            {
+                Logger.Warning("⚠️ Все транзакции отброшены из-за невалидного payload");
+                return;
+            }
+
+            // ✅ 2. Отправляем коробочные транзакции (если есть)
+            if (request.Transactions.Any())
+            {
+                var response = await _apiService.SyncBoxes(request);
+
+                if (response == null)
+                {
+                    // ✅ Сценарий 1 и 2: связь упала / сервер лежит.
+                    Logger.Error("❌ SyncBoxes вернул null — транзакции остаются в очереди");
+                    throw new InvalidOperationException(
+                        "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже."
+                    );
+                }
+
+                Logger.Info($"📊 Ответ сервера: total={response.TotalProcessed}, success={response.SuccessCount}, fail={response.FailCount}, problemBoxes={response.ProblemBoxesCreated.Count}");
+
+                // ✅ 3. Обрабатываем ответ построчно
+                int deleted = 0, skipped = 0;
+
+                foreach (var txResult in response.ProcessedTransactions)
+                {
+                    if (txResult.Success)
+                    {
+                        await _offlineService.DeleteTransaction(txResult.TransactionId);
+                        deleted++;
+                        continue;
+                    }
+
+                    if (txResult.ProblemBoxCreated)
+                    {
+                        Logger.Warning($"⚠️ ProblemBox создан сервером для {txResult.TransactionId}: {txResult.Error}");
+                        await _offlineService.DeleteTransaction(txResult.TransactionId);
+                        deleted++;
+                        continue;
+                    }
+
+                    Logger.Warning($"⚠️ Транзакция {txResult.TransactionId} не обработана: {txResult.Error}");
+                    skipped++;
+                }
+
+                Logger.Info($"📊 Итог синхронизации коробок: удалено={deleted}, пропущено={skipped}");
+            }
+
+            // ✅ 4. Отправляем офлайн-отгрузки заказов (плановые и «с колес»)
+            if (orderShipments.Any())
+            {
+                await ProcessOrderShipmentsAsync(orderShipments);
+            }
+
+            var pending = await _offlineService.GetPendingCount();
+            Logger.Info($"📊 Осталось в очереди: {pending}");
+            PendingCountChanged?.Invoke(this, pending);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isProcessingFlag, 0);
+            SyncStatusChanged?.Invoke(this, false);
+            Logger.Info($"🏁 КОНЕЦ ProcessQueueAsync");
+        }
+    }
+
+    private async Task ProcessOrderShipmentsAsync(List<OfflineTransaction> orderTransactions)
+    {
+        foreach (var tx in orderTransactions)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(tx.payload);
+                var root = doc.RootElement;
+
+                var barcodes = new List<string>();
+                if (root.TryGetProperty("scannedBarcodes", out var bcArr) && bcArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in bcArr.EnumerateArray())
+                    {
+                        var val = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(val))
+                            barcodes.Add(val);
+                    }
+                }
+
+                if (tx.operation_type == "OrderShipment")
+                {
+                    var orderId = root.TryGetProperty("orderId", out var oid) ? oid.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(orderId))
+                    {
+                        Logger.Warning($"⚠️ OrderShipment {tx.transaction_id}: пустой orderId");
+                        continue;
+                    }
+
+                    var (success, isNetErr, err) = await _apiService.ShipOrderAsync(orderId, barcodes);
+                    if (success)
+                    {
+                        await _offlineService.DeleteTransaction(tx.transaction_id);
+                        Logger.Info($"✅ Синхронизирована отгрузка заказа {orderId}");
+                    }
+                    else if (isNetErr)
+                    {
+                        throw new InvalidOperationException(
+                            "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже.");
+                    }
+                    else
+                    {
+                        Logger.Warning($"⚠️ Ошибка синхронизации заказа {orderId}: {err}");
+                    }
+                }
+                else if (tx.operation_type == "QuickOrderShipment")
+                {
+                    var customerId = root.TryGetProperty("customerId", out var cid) && cid.ValueKind == JsonValueKind.String
+                        ? cid.GetString()
+                        : null;
+                    var comment = root.TryGetProperty("comment", out var cmt) && cmt.ValueKind == JsonValueKind.String
+                        ? cmt.GetString()
+                        : null;
+
+                    var (success, isNetErr, orderNum, err) = await _apiService.QuickTsdShipAsync(customerId, comment, barcodes);
+                    if (success)
+                    {
+                        await _offlineService.DeleteTransaction(tx.transaction_id);
+                        Logger.Info($"✅ Синхронизирована быстрая отгрузка, создан заказ {orderNum}");
+                    }
+                    else if (isNetErr)
+                    {
+                        throw new InvalidOperationException(
+                            "Сервер недоступен. Транзакции остались в очереди.\nПовторите синхронизацию позже.");
+                    }
+                    else
+                    {
+                        Logger.Warning($"⚠️ Ошибка синхронизации быстрой отгрузки: {err}");
+                    }
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"❌ Ошибка обработки заказной транзакции {tx.transaction_id}: {ex.Message}");
+            }
+        }
+    }
+
+    // ✅ Хелпер для безопасного извлечения строк
+    private static string? ExtractString(Dictionary<string, object> payload, string key)
+    {
+        if (!payload.TryGetValue(key, out var value) || value == null)
+            return null;
+
+        if (value is string s) return s;
+        if (value is JsonElement je && je.ValueKind == JsonValueKind.String)
+            return je.GetString();
+        return value.ToString();
+    }
+
+    public async Task<int> ClearSyncTable()
+    {
+        Logger.Info($"🗑️ ClearSyncTable: вызов");
+        try
+        {
+            var db = await _dbHelper.GetDatabaseAsync();
+
+            var count = await db.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM offline_transactions WHERE is_synced = 0"
+            );
+            Logger.Info($"📊 Найдено несинхронизированных транзакций: {count}");
+
+            if (count == 0)
+            {
+                Logger.Info("✅ Нет несинхронизированных транзакций для очистки");
+                return 0;
+            }
+
+            var deleted = await db.ExecuteAsync(
+                "DELETE FROM offline_transactions WHERE is_synced = 0"
+            );
+
+            Logger.Info($"✅ Очищено {deleted} несинхронизированных транзакций");
+
+            var pendingCount = await _offlineService.GetPendingCount();
+            Logger.Info($"📊 Осталось в очереди: {pendingCount}");
+            PendingCountChanged?.Invoke(this, pendingCount);
+
+            return deleted;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка очистки таблицы синхронизации: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            throw;
+        }
+    }
+
+    public async Task DeleteTransaction(string transactionId)
+    {
+        Logger.Info($"🗑️ DeleteTransaction: {transactionId}");
+        try
+        {
+            await _offlineService.DeleteTransaction(transactionId);
+            var pendingCount = await _offlineService.GetPendingCount();
+            PendingCountChanged?.Invoke(this, pendingCount);
+            Logger.Info($"✅ Транзакция удалена: {transactionId}, осталось: {pendingCount}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка удаления транзакции: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            throw;
+        }
+    }
+
+    public async Task<List<OfflineTransaction>> GetAllPendingTransactions()
+    {
+        Logger.Info($"🔍 GetAllPendingTransactions: вызов");
+        var result = await _offlineService.GetAllUnsyncedTransactions();
+        Logger.Info($"📋 Получено {result.Count} транзакций");
+        foreach (var tx in result)
+        {
+            Logger.Info($"   - {tx.transaction_id}: {tx.operation_type}, {tx.barcode}");
+        }
+        return result;
+    }
+
+    public async Task<bool> DeletePendingTransaction(string transactionId)
+    {
+        Logger.Info($"🗑️ DeletePendingTransaction: {transactionId}");
+        try
+        {
+            var transaction = await _offlineService.GetTransactionById(transactionId);
+            if (transaction == null)
+            {
+                Logger.Warning($"⚠️ Транзакция {transactionId} не найдена");
+                return false;
+            }
+
+            if (transaction.is_synced == 1)
+            {
+                Logger.Warning($"⚠️ Транзакция {transactionId} уже синхронизирована");
+                return false;
+            }
+
+            Logger.Info($"🔄 Откат транзакции: {transactionId}");
+            await _offlineService.RevertTransaction(transactionId);
+
+            Logger.Info($"🗑️ Удаление транзакции: {transactionId}");
+            await _offlineService.DeleteTransaction(transactionId);
+
+            var pendingCount = await _offlineService.GetPendingCount();
+            PendingCountChanged?.Invoke(this, pendingCount);
+
+            Logger.Info($"✅ Транзакция удалена и откачена: {transactionId}, осталось: {pendingCount}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Ошибка удаления транзакции: {ex.Message}");
+            Logger.Error($"StackTrace: {ex.StackTrace}");
+            return false;
+        }
+    }
+
+    public async Task<bool> SyncSingleTransaction(string transactionId)
+    {
+        Logger.Info($"🔄 SyncSingleTransaction: {transactionId}");
+
+        var transaction = await _offlineService.GetTransactionById(transactionId);
+        if (transaction == null || transaction.is_synced == 1)
+            return false;
+
+        // ✅ Если это заказная отгрузка (плановая или «с колес»)
+        if (transaction.operation_type == "OrderShipment" || transaction.operation_type == "QuickOrderShipment")
+        {
+            try
+            {
+                await ProcessOrderShipmentsAsync(new List<OfflineTransaction> { transaction });
+                var stillExists = await _offlineService.GetTransactionById(transactionId);
+                if (stillExists == null)
+                {
+                    var pendingCount = await _offlineService.GetPendingCount();
+                    PendingCountChanged?.Invoke(this, pendingCount);
+                    return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        Dictionary<string, object> payload;
+        try
+        {
+            payload = JsonSerializer.Deserialize<Dictionary<string, object>>(transaction.payload)
+                    ?? new Dictionary<string, object>();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"❌ Не удалось распарсить payload {transactionId}: {ex.Message}");
+            return false;
+        }
+
+        // ✅ Локация берётся из boxes_cache (см. комментарий в ProcessQueueAsync)
+        var boxCache = await _dbHelper.GetBoxByBarcode(transaction.barcode);
+        var locationCode = boxCache?.location_code
+                        ?? ExtractString(payload, "locationCode")
+                        ?? ExtractString(payload, "LocationCode")
+                        ?? "UNKNOWN";
+
+        var request = new SyncBoxesRequest
+        {
+            Transactions = new List<TransactionSyncDto>
+            {
+                new TransactionSyncDto
+                {
+                    TransactionId = transaction.transaction_id,
+                    OperationType = transaction.operation_type,
+                    Barcode = transaction.barcode,
+                    LocationCode = locationCode,
+                    Payload = payload,
+                    CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(transaction.created_at).UtcDateTime
+                }
+            }
+        };
+
+        var response = await _apiService.SyncBoxes(request);
+        if (response == null)
+        {
+            // Связь упала — не трогаем транзакцию
+            Logger.Error($"❌ SyncSingleTransaction: SyncBoxes вернул null");
+            return false;
+        }
+
+        var txResult = response.ProcessedTransactions.FirstOrDefault();
+        if (txResult == null)
+        {
+            // Сервер не вернул результат — не трогаем
+            Logger.Warning($"⚠️ SyncSingleTransaction: сервер не вернул результат");
+            return false;
+        }
+
+        if (txResult.Success || txResult.ProblemBoxCreated)
+        {
+            await _offlineService.DeleteTransaction(transactionId);
+            var pending = await _offlineService.GetPendingCount();
+            PendingCountChanged?.Invoke(this, pending);
+            Logger.Info($"✅ SyncSingleTransaction: {transactionId} удалена (Success={txResult.Success}, ProblemBox={txResult.ProblemBoxCreated})");
+            return txResult.Success;
+        }
+
+        // Транзиентная ошибка сервера — не трогаем
+        Logger.Warning($"⚠️ SyncSingleTransaction: транзакция {transactionId} не обработана: {txResult.Error}");
+        return false;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+
+        Logger.Info($"🗑️ Dispose SyncQueueService");
+        _autoSyncTimer?.Stop();
+        _autoSyncTimer?.Dispose();
+        _disposed = true;
+        GC.SuppressFinalize(this);
+    }
+}
+
+================================================================================
+=== КОНЕЦ ФАЙЛА: SyncQueueService.cs
+================================================================================
+
+
+================================================================================
+=== НАЧАЛО ФАЙЛА: Constants.cs (F:\alphaWMS\tsd-maui\FlowerWms.Tsd\Helpers\Constants.cs)
+================================================================================
+
+using System.Text.Json;
+using Microsoft.Maui.Storage;
+
+namespace FlowerWms.Tsd.Helpers;
+
+// Хранение глобальных констант и настроек приложения
+public static class Constants
+{
+    private static string? _apiBaseUrl;
+    private static string? _deviceId;
+    private static readonly object _lock = new object();
+    private static bool _initialized;
+    private const string CONFIG_KEY_API = "apiBaseUrl";
+    private const string CONFIG_KEY_DEVICE = "deviceId";
+
+    // ✅ Асинхронная инициализация: вызывается ОДИН РАЗ при старте приложения
+    public static async Task InitAsync()
+    {
+        if (_initialized)
+            return;
+
+        try
+        {
+            var apiUrl = await SecureStorage.GetAsync(CONFIG_KEY_API);
+            var deviceId = await SecureStorage.GetAsync(CONFIG_KEY_DEVICE);
+
+            lock (_lock)
+            {
+                _apiBaseUrl = string.IsNullOrEmpty(apiUrl)
+                    ? "http://192.168.0.252:5152"
+                    : apiUrl;
+
+                _deviceId = string.IsNullOrEmpty(deviceId)
+                    ? "RT40_001"
+                    : deviceId;
+
+                _initialized = true;
+            }
+        }
+        catch
+        {
+            lock (_lock)
+            {
+                _apiBaseUrl ??= "http://192.168.0.252:5152";
+                _deviceId ??= "RT40_001";
+                _initialized = true;
+            }
+        }
+    }
+
+    // Базовый URL API с сохранением в SecureStorage
+    public static string ApiBaseUrl
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (!string.IsNullOrEmpty(_apiBaseUrl))
+                    return _apiBaseUrl;
+
+                // Fallback, если InitAsync ещё не был вызван
+                _apiBaseUrl = "http://192.168.0.252:5152";
+                return _apiBaseUrl;
+            }
+        }
+        set
+        {
+            lock (_lock)
+            {
+                _apiBaseUrl = value;
+            }
+            SaveConfig(CONFIG_KEY_API, value);
+        }
+    }
+
+    // Идентификатор устройства
+    public static string DeviceId
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (!string.IsNullOrEmpty(_deviceId))
+                    return _deviceId;
+
+                _deviceId = "RT40_001";
+                return _deviceId;
+            }
+        }
+    }
+
+    // Сохранение конфигурации в SecureStorage (fire-and-forget, не блокирует UI)
+    private static void SaveConfig(string key, string value)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SecureStorage.SetAsync(key, value);
+            }
+            catch
+            {
+                // Игнорируем ошибки записи
+            }
+        });
+    }
+
+    // API endpoints
+    public static class ApiEndpoints
+    {
+        public const string Ping = "/api/ping";
+        public const string Login = "/api/auth/login";
+        public const string StartOperation = "/api/tsd/operation/start";
+        public const string Scan = "/api/tsd/scan";
+        public const string ConfirmOperation = "/api/tsd/operation/confirm";
+        public const string EndOperation = "/api/tsd/operation/end";
+        public const string SyncBox = "/api/barcodes/sync-box";
+        public const string Products = "/api/products";
+        public const string BoxesByLocation = "/api/boxes/location";
+        public const string BoxByBarcode = "/api/boxes/by-barcode/{barcode}";
+        public const string MoveBox = "/api/boxes/move";
+        public const string UpdateBoxQuantity = "/api/boxes/quantity";
+        public const string CreateDraftBox = "/api/barcodes/create-draft-box";
+        public const string ActivateBox = "/api/barcodes/activate-box";
+        public const string DraftBoxByBarcode = "/api/barcodes/draft-box/barcode";
+        public const string DeleteDraftBox = "/api/barcodes/draft-box";
+        public const string CheckBoxNumber = "/api/barcodes/check-box-number";
+        public const string DraftBoxes = "/api/barcodes/draft-boxes";
+		public const string Customers = "/api/customers";
+        public const string Orders = "/api/orders";
+        public const string TsdQuickShip = "/api/orders/tsd-quick-ship";
+
+    }
+}
+================================================================================
+=== КОНЕЦ ФАЙЛА: Constants.cs
+================================================================================
+

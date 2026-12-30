@@ -475,6 +475,21 @@ public class OfflineService
 
                 Logger.Info($"✅ Откат офлайн-отгрузки заказа {orderNumber} завершён");
             }
+            else if (transaction.operation_type == "Move")
+            {
+                var oldLocation = ExtractStringValue(payload, "oldLocation");
+                var box = await _dbHelper.GetBoxByBarcode(barcode);
+                if (box != null && !string.IsNullOrEmpty(oldLocation))
+                {
+                    box.location_code = oldLocation;
+                    await _dbHelper.SaveBox(box);
+                    Logger.Info($"✅ Откат перемещения {barcode}: возврат в {oldLocation}");
+                }
+            }
+            else if (transaction.operation_type == "InventoryMissing")
+            {
+                Logger.Info($"✅ Откат записи о расхождениях инвентаризации {transaction.transaction_id} (локальный кэш коробок не менялся)");
+            }
             else
             {
                 Logger.Warning($"⚠️ Неизвестный тип операции для отката: {transaction.operation_type}");

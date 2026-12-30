@@ -13,12 +13,47 @@ namespace FlowerWms.Tsd.ViewModels;
 /// </summary>
 public partial class InventoryViewModel : BaseScannerViewModel
 {
-    // Специфичные свойства для инвентаризации
+    // --- Общее состояние режимов ---
+    [ObservableProperty]
+    private bool _isInitialMode = true;
+
+    [ObservableProperty]
+    private bool _isLocationMode;
+
+    [ObservableProperty]
+    private bool _isBoxMode;
+
+    [ObservableProperty]
+    private bool _isInventoryActive;
+
+    [ObservableProperty]
+    private string _modeText = "Сканируйте локацию или коробку";
+
+    // --- Режим 1: Просмотр и перемещение коробки ---
+    [ObservableProperty]
+    private Box? _selectedBox;
+
+    [ObservableProperty]
+    private string _selectedBoxLocationDisplay = "Не указана";
+
+    [ObservableProperty]
+    private bool _isWaitingForTargetLocation;
+
+    [ObservableProperty]
+    private string _targetLocation = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasTargetLocation;
+
+    // --- Режим 2: Просмотр локации ---
     [ObservableProperty]
     private string _currentLocation = string.Empty;
 
     [ObservableProperty]
-    private string _locationInfo = "Сканируйте локацию для просмотра коробок";
+    private string _currentLocationName = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasLocationScanned;
 
     [ObservableProperty]
     private int _totalBoxesInLocation;
@@ -29,31 +64,30 @@ public partial class InventoryViewModel : BaseScannerViewModel
     [ObservableProperty]
     private ObservableCollection<Box> _locationBoxes = new();
 
+    // --- Режим 3: Инвентаризация локации ---
     [ObservableProperty]
-    private bool _isLocationMode = true;
+    private ObservableCollection<Box> _foundBoxes = new();
 
     [ObservableProperty]
-    private string _modeText = "Режим: просмотр локации";
+    private ObservableCollection<Box> _missingBoxes = new();
 
     [ObservableProperty]
-    private Box? _selectedBox;
+    private int _foundCount;
 
     [ObservableProperty]
-    private string _selectedBoxInfo = "Коробка не выбрана";
+    private int _missingCount;
 
     [ObservableProperty]
-    private string _targetLocation = string.Empty;
+    private bool _isMissingListExpanded = true;
 
     [ObservableProperty]
-    private bool _isMoveMode;
+    private bool _isFoundListExpanded;
 
     [ObservableProperty]
-    private string _moveButtonText = "Указать локацию";
+    private bool _hasInventorySummary;
 
     [ObservableProperty]
-    private bool _isMoveButtonEnabled;
-
-    private Box? _currentSelectedBox;
+    private string _inventorySummaryText = string.Empty;
 
     public event EventHandler? OperationCompleted;
     public event EventHandler? OperationCancelled;
@@ -67,26 +101,57 @@ public partial class InventoryViewModel : BaseScannerViewModel
         : base(dbHelper, apiService, syncQueueService, syncService, barcodeService)
     {
         LocationBoxes = new ObservableCollection<Box>();
+        FoundBoxes = new ObservableCollection<Box>();
+        MissingBoxes = new ObservableCollection<Box>();
         SetStatus("Сканируйте локацию или коробку", "📷", Colors.Gray);
     }
 
     protected override async Task ProcessBarcode(string barcode)
     {
-        if (string.IsNullOrEmpty(barcode)) return;
+        if (string.IsNullOrWhiteSpace(barcode)) return;
         if (IsLoading) return;
 
         IsLoading = true;
-        LastScannedBarcode = barcode;
+        LastScannedBarcode = barcode.Trim();
 
-        /*try
+        try
         {
-            if (IsLocationBarcode(barcode))
+            var (isLocation, normalizedLocationCode) = await IsLocationCodeAsync(LastScannedBarcode);
+
+            // 1. Если мы в режиме просмотра коробки и ждём скан целевой локации для перемещения
+            if (IsBoxMode && IsWaitingForTargetLocation)
             {
-                await ProcessLocationScan(barcode);
+                if (!isLocation)
+                {
+                    SetError("Ожидается штрихкод локации! Отсканируйте ячейку склада.");
+                    return;
+                }
+
+                await SelectTargetLocationAsync(normalizedLocationCode);
+                return;
+            }
+
+            // 2. Если запущена инвентаризация конкретной локации
+            if (IsInventoryActive)
+            {
+                if (isLocation)
+                {
+                    SetWarning("Идёт инвентаризация локации. Сканируйте коробки или нажмите «Завершить».", "⚠️", Colors.Orange);
+                    return;
+                }
+
+                await ProcessInventoryBoxScanAsync(LastScannedBarcode);
+                return;
+            }
+
+            // 3. Обычный режим (начальный / просмотр локации / просмотр коробки)
+            if (isLocation)
+            {
+                await ProcessLocationScan(normalizedLocationCode);
             }
             else
             {
-                await ProcessBoxScan(barcode);
+                await ProcessBoxScan(LastScannedBarcode);
             }
         }
         catch (Exception ex)
@@ -96,54 +161,34 @@ public partial class InventoryViewModel : BaseScannerViewModel
         finally
         {
             IsLoading = false;
-        }*/
+        }
     }
 
-    private async Task ProcessLocationScan(string locationCode)
+    /// <summary>
+    /// Проверяет, является ли ШК кодом локации (по формату A-01-01 или по таблице локаций в SQLite).
+    /// </summary>
+    private async Task<(bool IsLocation, string NormalizedCode)> IsLocationCodeAsync(string rawBarcode)
     {
-        CurrentLocation = locationCode;
-        SetStatus($"Локация: {locationCode}", "📍", Colors.Blue);
+        var normalizedCode = rawBarcode.Trim().ToUpperInvariant();
 
-        var cachedBoxes = await _dbHelper.GetBoxesByLocation(locationCode);
-        var boxes = cachedBoxes.Select(BoxCacheToBox).ToList();
-
-        // Если локально нет коробок и есть интернет - пытаемся получить с сервера
-        if (boxes.Count == 0 && IsOnline)
+        if (TryParseLocationBarcode(normalizedCode, out var parsedCode))
         {
-            try
-            {
-                var serverBoxes = await _apiService.GetBoxesByLocation(locationCode);
-                if (serverBoxes.Count > 0)
-                {
-                    foreach (var box in serverBoxes)
-                    {
-                        await SaveBoxToCache(box);
-                    }
-                    boxes = serverBoxes;
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Ошибка получения коробок с сервера: {ex.Message}");
-            }
+            return (true, parsedCode);
         }
 
-        MainThread.BeginInvokeOnMainThread(() =>
+        // Дополнительная проверка по локальному справочнику локаций (на случай нестандартных кодов вроде UNKNOWN)
+        var cachedLocation = await _dbHelper.GetLocationByCode(normalizedCode);
+        if (cachedLocation != null)
         {
-            LocationBoxes.Clear();
-            foreach (var box in boxes)
-            {
-                LocationBoxes.Add(box);
-            }
+            return (true, cachedLocation.code);
+        }
 
-            TotalBoxesInLocation = boxes.Count;
-            TotalQuantityInLocation = boxes.Sum(b => b.CurrentQuantity > 0 ? b.CurrentQuantity : b.Quantity);
-
-            LocationInfo = $"Локация: {locationCode}\n" +
-                          $"Коробок: {TotalBoxesInLocation}\n" +
-                          $"Количество: {TotalQuantityInLocation} шт.";
-        });
+        return (false, normalizedCode);
     }
+
+    // ============================================================
+    // 1. ПРОСМОТР И ПЕРЕМЕЩЕНИЕ КОРОБКИ
+    // ============================================================
 
     private async Task ProcessBoxScan(string barcode)
     {
@@ -155,36 +200,39 @@ public partial class InventoryViewModel : BaseScannerViewModel
             return;
         }
 
-        // Если коробка уже в списке - показываем информацию
-        if (LocationBoxes.Any(b => b.Barcode == box.Barcode))
+        if (box.Status is BoxStatus.Shipped or BoxStatus.Empty or BoxStatus.Discarded)
         {
-            SelectedBox = box;
-            _currentSelectedBox = box;
-            UpdateBoxInfo();
+            SetError($"Коробка #{box.BoxNumber} имеет архивный статус ({box.Status})");
             return;
         }
 
-        // Переход в режим перемещения
-        IsLocationMode = false;
-        IsMoveMode = true;
-        SelectedBox = box;
-        _currentSelectedBox = box;
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            IsInitialMode = false;
+            IsLocationMode = false;
+            IsInventoryActive = false;
+            IsBoxMode = true;
 
-        UpdateBoxInfo();
+            SelectedBox = box;
+            SelectedBoxLocationDisplay = string.IsNullOrWhiteSpace(box.LocationCode) || box.LocationCode == "UNKNOWN"
+                ? "Не размещена (UNKNOWN)"
+                : box.LocationCode;
 
-        SetStatus($"Коробка #{box.BoxNumber} выбрана для перемещения", "📦", Colors.Green);
+            IsWaitingForTargetLocation = false;
+            TargetLocation = string.Empty;
+            HasTargetLocation = false;
 
-        ModeText = "Режим: перемещение коробки";
-        MoveButtonText = "Указать новую локацию";
-        IsMoveButtonEnabled = true;
+            ModeText = $"Коробка #{box.BoxNumber}";
+            SetStatus($"Отсканирована коробка #{box.BoxNumber}", "📦", Colors.Green);
+        });
 
-        TargetLocation = string.Empty;
-        Vibration.Vibrate(100);
+        Vibration.Vibrate(TimeSpan.FromMilliseconds(100));
     }
 
     private async Task<Box?> FindBoxByBarcode(string barcode)
     {
-        var cachedBox = await _dbHelper.GetBoxByBarcode(barcode);
+        var cachedBox = await _dbHelper.GetActiveBoxByBarcode(barcode)
+                        ?? await _dbHelper.GetBoxByBarcode(barcode);
         if (cachedBox != null)
         {
             return BoxCacheToBox(cachedBox);
@@ -194,7 +242,8 @@ public partial class InventoryViewModel : BaseScannerViewModel
         {
             try
             {
-                var serverBox = await _apiService.FindBoxByBarcode(barcode);
+                var serverBox = await _apiService.GetBoxByBarcode(barcode)
+                                ?? await _apiService.FindBoxByBarcode(barcode);
                 if (serverBox != null)
                 {
                     await SaveBoxToCache(serverBox);
@@ -203,22 +252,53 @@ public partial class InventoryViewModel : BaseScannerViewModel
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"Ошибка поиска на сервере: {ex.Message}");
+                Logger.Warning($"⚠️ Ошибка поиска коробки на сервере: {ex.Message}");
             }
         }
 
         return null;
     }
 
-    private void UpdateBoxInfo()
+    [RelayCommand]
+    public void StartMoveBox()
     {
-        if (_currentSelectedBox == null) return;
+        if (SelectedBox == null) return;
 
-        SelectedBoxInfo = $"Коробка #{_currentSelectedBox.BoxNumber}\n" +
-                         $"Продукт: {_currentSelectedBox.ProductName}\n" +
-                         $"Количество: {_currentSelectedBox.CurrentQuantity} шт.\n" +
-                         $"Текущая локация: {_currentSelectedBox.LocationCode ?? "Не указана"}\n" +
-                         $"Сорт: {_currentSelectedBox.Grade}";
+        IsWaitingForTargetLocation = true;
+        TargetLocation = string.Empty;
+        HasTargetLocation = false;
+        ModeText = $"Перемещение коробки #{SelectedBox.BoxNumber}";
+        SetStatus("Отсканируйте новую локацию", "📍", Colors.Blue);
+    }
+
+    private async Task SelectTargetLocationAsync(string locationCode)
+    {
+        if (SelectedBox == null) return;
+
+        var cachedLoc = await _dbHelper.GetLocationByCode(locationCode);
+        if (cachedLoc == null)
+        {
+            SetError($"Локация «{locationCode}» не найдена в справочнике");
+            return;
+        }
+
+        if (cachedLoc.is_active == 0)
+        {
+            SetError($"Локация «{locationCode}» неактивна");
+            return;
+        }
+
+        var currentLoc = SelectedBox.LocationCode ?? string.Empty;
+        if (string.Equals(currentLoc, locationCode, StringComparison.OrdinalIgnoreCase))
+        {
+            SetWarning($"Коробка уже находится на локации {locationCode}", "⚠️", Colors.Orange);
+            return;
+        }
+
+        TargetLocation = locationCode;
+        HasTargetLocation = true;
+        SetStatus($"Выбрана локация {locationCode}. Нажмите «Переместить»", "✅", Colors.Green);
+        Vibration.Vibrate(TimeSpan.FromMilliseconds(100));
     }
 
     [RelayCommand]
@@ -228,46 +308,33 @@ public partial class InventoryViewModel : BaseScannerViewModel
         {
             await Application.Current?.MainPage?.DisplayAlert(
                 "Ошибка",
-                "Сначала выберите коробку для перемещения",
-                "OK"
-            );
+                "Сначала отсканируйте коробку",
+                "OK");
             return;
         }
 
         var result = await Application.Current?.MainPage?.DisplayPromptAsync(
-            "Введите целевую локацию",
-            $"Коробка #{SelectedBox.BoxNumber}\nТекущая: {SelectedBox.LocationCode ?? "Не указана"}",
-            "Подтвердить",
+            "Целевая локация",
+            $"Коробка #{SelectedBox.BoxNumber}\nТекущая: {SelectedBoxLocationDisplay}",
+            "Выбрать",
             "Отмена",
-            SelectedBox.LocationCode
-        );
+            placeholder: "Например: A-01-01");
 
-        if (!string.IsNullOrEmpty(result) && result != SelectedBox.LocationCode)
-        {
-            TargetLocation = result;
-            MoveButtonText = $"Переместить в {result}";
-            await MoveBox();
-        }
-        else if (result == SelectedBox.LocationCode)
-        {
-            await Application.Current?.MainPage?.DisplayAlert(
-                "Внимание",
-                "Вы указали ту же локацию. Перемещение не требуется.",
-                "OK"
-            );
-        }
+        if (string.IsNullOrWhiteSpace(result))
+            return;
+
+        await SelectTargetLocationAsync(result.Trim().ToUpperInvariant());
     }
 
     [RelayCommand]
     public async Task MoveBox()
     {
-        if (SelectedBox == null || string.IsNullOrEmpty(TargetLocation))
+        if (SelectedBox == null || string.IsNullOrWhiteSpace(TargetLocation))
         {
             await Application.Current?.MainPage?.DisplayAlert(
                 "Ошибка",
-                "Укажите целевую локацию для перемещения",
-                "OK"
-            );
+                "Сначала отсканируйте или укажите новую локацию",
+                "OK");
             return;
         }
 
@@ -275,12 +342,13 @@ public partial class InventoryViewModel : BaseScannerViewModel
 
         try
         {
-            var oldLocation = SelectedBox.LocationCode;
+            var oldLocation = SelectedBox.LocationCode ?? "UNKNOWN";
+            var newLocation = TargetLocation.Trim().ToUpperInvariant();
 
             var boxCache = await _dbHelper.GetBoxByBarcode(SelectedBox.Barcode);
             if (boxCache != null)
             {
-                boxCache.location_code = TargetLocation;
+                boxCache.location_code = newLocation;
                 boxCache.updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 await _dbHelper.SaveBox(boxCache);
             }
@@ -290,7 +358,8 @@ public partial class InventoryViewModel : BaseScannerViewModel
                 boxId = SelectedBox.Id,
                 boxNumber = SelectedBox.BoxNumber,
                 oldLocation = oldLocation,
-                targetLocation = TargetLocation,
+                targetLocation = newLocation,
+                locationCode = newLocation,
                 barcode = SelectedBox.Barcode,
                 operationType = "Move",
                 timestamp = DateTime.UtcNow
@@ -300,33 +369,20 @@ public partial class InventoryViewModel : BaseScannerViewModel
                 operationType: "Move",
                 barcode: SelectedBox.Barcode,
                 payload: payload,
-                deviceId: Constants.DeviceId
-            );
+                deviceId: Constants.DeviceId);
 
-            SelectedBox.LocationCode = TargetLocation;
-            UpdateBoxInfo();
+            SelectedBox.LocationCode = newLocation;
+            SelectedBoxLocationDisplay = newLocation;
+            IsWaitingForTargetLocation = false;
+            TargetLocation = string.Empty;
+            HasTargetLocation = false;
+            ModeText = $"Коробка #{SelectedBox.BoxNumber}";
 
-            // Обновляем список коробок в текущей локации
-            if (!string.IsNullOrEmpty(CurrentLocation))
-            {
-                await ProcessLocationScan(CurrentLocation);
-            }
-
-            await Application.Current?.MainPage?.DisplayAlert(
-                "Успешно",
-                $"Коробка #{SelectedBox.BoxNumber} перемещена в {TargetLocation}",
-                "OK"
-            );
-
-            ResetToLocationMode();
+            SetSuccess($"Коробка #{SelectedBox.BoxNumber} перемещена в {newLocation}");
         }
         catch (Exception ex)
         {
-            await Application.Current?.MainPage?.DisplayAlert(
-                "Ошибка",
-                $"Не удалось выполнить перемещение: {ex.Message}",
-                "OK"
-            );
+            SetError($"Не удалось переместить: {ex.Message}");
         }
         finally
         {
@@ -334,77 +390,326 @@ public partial class InventoryViewModel : BaseScannerViewModel
         }
     }
 
-    private void ResetToLocationMode()
+    [RelayCommand]
+    public void CancelMove()
     {
-        MainThread.BeginInvokeOnMainThread(() =>
+        IsWaitingForTargetLocation = false;
+        TargetLocation = string.Empty;
+        HasTargetLocation = false;
+        if (SelectedBox != null)
         {
-            IsLocationMode = true;
-            IsMoveMode = false;
-            SelectedBox = null;
-            _currentSelectedBox = null;
-            SelectedBoxInfo = "Коробка не выбрана";
-            TargetLocation = string.Empty;
-            MoveButtonText = "Указать локацию";
-            IsMoveButtonEnabled = false;
-            ModeText = "Режим: просмотр локации";
-            SetStatus("Сканируйте локацию для просмотра коробок", "📷", Colors.Gray);
-        });
+            ModeText = $"Коробка #{SelectedBox.BoxNumber}";
+            SetStatus($"Коробка #{SelectedBox.BoxNumber}", "📦", Colors.Green);
+        }
     }
 
-    [RelayCommand]
-    public async Task CancelOperation()
+    // ============================================================
+    // 2. ПРОСМОТР ЛОКАЦИИ
+    // ============================================================
+
+    private async Task ProcessLocationScan(string locationCode)
     {
-        if (IsMoveMode)
+        var cachedLocation = await _dbHelper.GetLocationByCode(locationCode);
+        if (cachedLocation == null && !IsOnline)
         {
-            var confirm = await Application.Current?.MainPage?.DisplayAlert(
-                "Выход",
-                "Перемещение не завершено. Выйти?",
-                "Да",
-                "Нет"
-            );
-            if (confirm == false) return;
-        }
-        else if (LocationBoxes.Count > 0)
-        {
-            var confirm = await Application.Current?.MainPage?.DisplayAlert(
-                "Выход",
-                "Выйти из инвентаризации?",
-                "Да",
-                "Нет"
-            );
-            if (confirm == false) return;
+            SetError($"Локация «{locationCode}» не найдена в кэше");
+            return;
         }
 
-        StopScanner();
-        
-        // 👇 ИСПОЛЬЗУЕМ СОБЫТИЕ (InventoryViewModel не наследует BaseOperationViewModel)
-        OperationCancelled?.Invoke(this, EventArgs.Empty);
+        var cachedBoxes = await _dbHelper.GetBoxesByLocation(locationCode);
+        var boxes = cachedBoxes.Select(BoxCacheToBox).OrderBy(b => b.BoxNumber).ToList();
+
+        // Если локально нет коробок и есть интернет — пробуем подтянуть с сервера
+        if (boxes.Count == 0 && IsOnline)
+        {
+            try
+            {
+                var serverBoxes = await _apiService.GetBoxesByLocation(locationCode);
+                if (serverBoxes.Count > 0)
+                {
+                    foreach (var box in serverBoxes)
+                    {
+                        await SaveBoxToCache(box);
+                    }
+                    boxes = serverBoxes.OrderBy(b => b.BoxNumber).ToList();
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning($"⚠️ Ошибка получения коробок с сервера: {ex.Message}");
+            }
+        }
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            IsInitialMode = false;
+            IsBoxMode = false;
+            IsInventoryActive = false;
+            IsLocationMode = true;
+
+            CurrentLocation = locationCode;
+            CurrentLocationName = cachedLocation?.name ?? locationCode;
+            HasLocationScanned = true;
+            HasInventorySummary = false;
+            InventorySummaryText = string.Empty;
+
+            LocationBoxes.Clear();
+            foreach (var box in boxes)
+            {
+                LocationBoxes.Add(box);
+            }
+
+            TotalBoxesInLocation = boxes.Count;
+            TotalQuantityInLocation = boxes.Sum(b => b.CurrentQuantity > 0 ? b.CurrentQuantity : b.Quantity);
+
+            ModeText = $"Локация: {locationCode}";
+            SetStatus($"Локация {locationCode}: {TotalBoxesInLocation} кор. ({TotalQuantityInLocation} шт.)", "📍", Colors.Blue);
+        });
+
+        Vibration.Vibrate(TimeSpan.FromMilliseconds(100));
     }
 
     [RelayCommand]
     public async Task RefreshLocation()
     {
-        if (!string.IsNullOrEmpty(CurrentLocation))
+        if (string.IsNullOrEmpty(CurrentLocation))
+        {
+            SetWarning("Сначала отсканируйте локацию", "⚠️", Colors.Orange);
+            return;
+        }
+
+        IsLoading = true;
+        try
         {
             await ProcessLocationScan(CurrentLocation);
         }
-        else
+        finally
         {
-            await Application.Current?.MainPage?.DisplayAlert(
-                "Информация",
-                "Сначала отсканируйте локацию",
-                "OK"
-            );
+            IsLoading = false;
+        }
+    }
+
+    // ============================================================
+    // 3. ИНВЕНТАРИЗАЦИЯ ЛОКАЦИИ
+    // ============================================================
+
+    [RelayCommand]
+    public void StartLocationInventory()
+    {
+        if (string.IsNullOrEmpty(CurrentLocation))
+        {
+            SetError("Сначала отсканируйте локацию");
+            return;
+        }
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            IsLocationMode = false;
+            IsBoxMode = false;
+            IsInitialMode = false;
+            IsInventoryActive = true;
+
+            HasInventorySummary = false;
+            InventorySummaryText = string.Empty;
+
+            FoundBoxes.Clear();
+            MissingBoxes.Clear();
+
+            foreach (var box in LocationBoxes.OrderBy(b => b.BoxNumber))
+            {
+                MissingBoxes.Add(box);
+            }
+
+            FoundCount = 0;
+            MissingCount = MissingBoxes.Count;
+            IsMissingListExpanded = true;
+            IsFoundListExpanded = false;
+
+            ModeText = $"Инвентаризация: {CurrentLocation}";
+            SetStatus($"Сканируйте коробки на локации {CurrentLocation}", "📋", Colors.Blue);
+        });
+    }
+
+    private async Task ProcessInventoryBoxScanAsync(string barcode)
+    {
+        // 1. Уже отсканирована в текущей сессии?
+        var alreadyFound = FoundBoxes.FirstOrDefault(b => b.Barcode == barcode);
+        if (alreadyFound != null)
+        {
+            SetWarning($"Коробка #{alreadyFound.BoxNumber} уже отсканирована!", "⚠️", Colors.Orange);
+            return;
+        }
+
+        // 2. Есть в списке ожидаемых на этой локации?
+        var expectedBox = MissingBoxes.FirstOrDefault(b => b.Barcode == barcode);
+        if (expectedBox != null)
+        {
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                MissingBoxes.Remove(expectedBox);
+                FoundBoxes.Insert(0, expectedBox);
+
+                FoundCount = FoundBoxes.Count;
+                MissingCount = MissingBoxes.Count;
+
+                SetSuccess($"Найдена коробка #{expectedBox.BoxNumber} ({FoundCount}/{TotalBoxesInLocation})");
+            });
+            return;
+        }
+
+        // 3. Чужая коробка — проверяем по базе, где она числится
+        var foreignBox = await FindBoxByBarcode(barcode);
+        if (foreignBox != null)
+        {
+            var expectedLoc = string.IsNullOrWhiteSpace(foreignBox.LocationCode) || foreignBox.LocationCode == "UNKNOWN"
+                ? "не размещена (UNKNOWN)"
+                : foreignBox.LocationCode;
+
+            SetWarning(
+                $"Чужая коробка #{foreignBox.BoxNumber} ({foreignBox.ProductName})! По базе числится в: {expectedLoc}",
+                "⚠️",
+                Colors.Orange);
+            return;
+        }
+
+        // 4. Неизвестный штрихкод
+        SetError("Коробка не найдена в базе склада");
+    }
+
+    [RelayCommand]
+    public void ToggleMissingList()
+    {
+        IsMissingListExpanded = !IsMissingListExpanded;
+    }
+
+    [RelayCommand]
+    public void ToggleFoundList()
+    {
+        IsFoundListExpanded = !IsFoundListExpanded;
+    }
+
+    [RelayCommand]
+    public async Task FinishLocationInventory()
+    {
+        if (!IsInventoryActive) return;
+
+        var missingList = MissingBoxes.ToList();
+
+        if (missingList.Count > 0)
+        {
+            var confirm = await Application.Current?.MainPage?.DisplayAlert(
+                "Завершение инвентаризации",
+                $"Не найдено коробок: {missingList.Count} из {TotalBoxesInLocation}.\nЗавершить и отправить расхождения в журнал ошибок?",
+                "Да, завершить",
+                "Продолжить поиск");
+
+            if (confirm != true)
+                return;
+        }
+
+        IsLoading = true;
+
+        try
+        {
+            if (missingList.Count > 0)
+            {
+                var payload = new
+                {
+                    locationCode = CurrentLocation,
+                    totalExpected = TotalBoxesInLocation,
+                    foundCount = FoundCount,
+                    missingCount = missingList.Count,
+                    missingBoxes = missingList.Select(b => new
+                    {
+                        boxId = b.Id,
+                        barcode = b.Barcode,
+                        boxNumber = b.BoxNumber,
+                        productName = b.ProductName,
+                        grade = b.Grade,
+                        quantity = b.CurrentQuantity > 0 ? b.CurrentQuantity : b.Quantity
+                    }).ToList(),
+                    timestamp = DateTime.UtcNow
+                };
+
+                await _syncQueueService.EnqueueAsync(
+                    operationType: "InventoryMissing",
+                    barcode: CurrentLocation,
+                    payload: payload,
+                    deviceId: Constants.DeviceId);
+
+                var lines = missingList.Select(b =>
+                    $"• Коробка #{b.BoxNumber} — {b.ProductName} ({b.CurrentQuantity} шт.)");
+
+                InventorySummaryText =
+                    $"Инвентаризация локации {CurrentLocation} завершена.\n" +
+                    $"Найдено: {FoundCount} из {TotalBoxesInLocation}. Не найдено: {missingList.Count}.\n\n" +
+                    $"Ненайденные коробки (переданы в «Ошибки» при синхронизации):\n" +
+                    string.Join("\n", lines);
+
+                HasInventorySummary = true;
+                SetWarning($"Завершено с расхождениями: не найдено {missingList.Count} кор.", "⚠️", Colors.Orange);
+            }
+            else
+            {
+                InventorySummaryText =
+                    $"Инвентаризация локации {CurrentLocation} завершена успешно!\n" +
+                    $"Все коробки ({FoundCount} из {TotalBoxesInLocation}) найдены на месте.";
+
+                HasInventorySummary = true;
+                SetSuccess($"Инвентаризация {CurrentLocation} завершена без расхождений!");
+            }
+
+            IsInventoryActive = false;
+            IsLocationMode = true;
+            ModeText = $"Локация: {CurrentLocation}";
+        }
+        catch (Exception ex)
+        {
+            SetError($"Ошибка завершения инвентаризации: {ex.Message}");
+        }
+        finally
+        {
+            IsLoading = false;
         }
     }
 
     [RelayCommand]
-    public void CancelMove()
+    public async Task CancelLocationInventory()
     {
-        if (IsMoveMode)
+        var confirm = await Application.Current?.MainPage?.DisplayAlert(
+            "Отмена инвентаризации",
+            "Отменить текущую проверку локации?",
+            "Да",
+            "Нет");
+
+        if (confirm != true) return;
+
+        IsInventoryActive = false;
+        IsLocationMode = true;
+        HasInventorySummary = false;
+        ModeText = $"Локация: {CurrentLocation}";
+        SetStatus($"Локация: {CurrentLocation}", "📍", Colors.Blue);
+    }
+
+    // ============================================================
+    // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
+    // ============================================================
+
+    [RelayCommand]
+    public async Task CancelOperation()
+    {
+        if (IsInventoryActive)
         {
-            ResetToLocationMode();
+            var confirm = await Application.Current?.MainPage?.DisplayAlert(
+                "Выход",
+                "Инвентаризация локации не завершена. Выйти?",
+                "Да",
+                "Нет");
+            if (confirm != true) return;
         }
+
+        StopScanner();
+        OperationCancelled?.Invoke(this, EventArgs.Empty);
     }
 
     private static Box BoxCacheToBox(BoxCache cached)
@@ -414,19 +719,21 @@ public partial class InventoryViewModel : BaseScannerViewModel
             Id = cached.box_id,
             Barcode = cached.barcode,
             BoxNumber = cached.box_number,
+            ProductId = cached.product_id,
             ProductName = cached.product_name,
             ProductEan13 = cached.product_ean13,
             CurrentQuantity = cached.current_quantity,
             InitialQuantity = cached.initial_quantity,
             Grade = cached.grade,
             LocationCode = cached.location_code,
+            OrderId = cached.order_id,
             Status = cached.status,
             CreatedAt = cached.created_at,
             UpdatedAt = cached.updated_at
         };
     }
 
-    private async Task SaveBoxToCache(Box box)
+    protected override async Task SaveBoxToCache(Box box)
     {
         var boxCache = new BoxCache
         {
@@ -440,6 +747,7 @@ public partial class InventoryViewModel : BaseScannerViewModel
             product_name = box.ProductName,
             product_ean13 = box.ProductEan13,
             location_code = box.LocationCode ?? "UNKNOWN",
+            order_id = box.OrderId,
             status = box.Status,
             created_at = box.CreatedAt,
             updated_at = box.UpdatedAt

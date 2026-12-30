@@ -30,6 +30,20 @@ public class Box
 
     public bool IsPartial { get; set; }
 
+    public string CreatedAtDisplay => CreatedAt > 0
+        ? DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt).ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+        : "Неизвестно";
+
+    public string GradeDisplay => Grade switch
+    {
+        "Premium" or "9" => "Премиум",
+        "First" or "1" => "1 сорт",
+        "Second" or "2" => "2 сорт",
+        "Decorated" or "3" => "Декор",
+        "Rejected" or "5" => "Брак",
+        _ => Grade
+    };
+
     public static Box FromJson(Dictionary<string, object> json)
     {
         string id = "";

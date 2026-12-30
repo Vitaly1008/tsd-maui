@@ -4,234 +4,503 @@
                 xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
                 xmlns:views="clr-namespace:FlowerWms.Tsd.Views"
                 xmlns:viewmodel="clr-namespace:FlowerWms.Tsd.ViewModels"
+                xmlns:models="clr-namespace:FlowerWms.Tsd.Models"
                 x:Class="FlowerWms.Tsd.Views.InventoryPage"
                 NavigationPage.HasNavigationBar="False"
                 x:DataType="viewmodel:InventoryViewModel"
                 Title="">
-    
+
     <Grid RowDefinitions="Auto, *">
 
         <!-- Верхняя панель -->
-        <Grid Grid.Row="0" 
-              Padding="16,12" 
+        <Grid Grid.Row="0"
+              Padding="16,12"
               BackgroundColor="{StaticResource PrimaryColor}"
               ColumnDefinitions="Auto, *, Auto">
-            
-            <Label Grid.Column="0" 
-                   Text="📊" 
+
+            <Label Grid.Column="0"
+                   Text="📊"
                    FontSize="22"
                    TextColor="White"
                    VerticalOptions="Center" />
 
-            <Label Grid.Column="1" 
-                   Text="Инвентаризация" 
-                   TextColor="White" 
-                   FontSize="20" 
+            <Label Grid.Column="1"
+                   Text="Инвентаризация"
+                   TextColor="White"
+                   FontSize="20"
                    FontAttributes="Bold"
                    VerticalOptions="Center"
                    Margin="12,0,0,0" />
 
-            <Label Grid.Column="2" 
-                   Text="{Binding IsOnline, Converter={StaticResource ConnectionIconConverter}}" 
+            <Label Grid.Column="2"
+                   Text="{Binding IsOnline, Converter={StaticResource ConnectionIconConverter}}"
                    FontSize="18"
                    VerticalOptions="Center" />
         </Grid>
 
         <!-- Основной контент -->
-        <ScrollView Grid.Row="1" Padding="16">
-            <VerticalStackLayout Spacing="16">
+        <ScrollView Grid.Row="1" Padding="14">
+            <VerticalStackLayout Spacing="12">
 
-                <!-- Режим -->
-                <Label Text="{Binding ModeText}" 
-                       FontSize="16" 
-                       FontAttributes="Bold" 
+                <!-- Заголовок режима -->
+                <Label Text="{Binding ModeText}"
+                       FontSize="16"
+                       FontAttributes="Bold"
                        HorizontalTextAlignment="Center"
                        TextColor="{StaticResource PrimaryColor}" />
 
                 <!-- Статус сканирования -->
-                <Frame Padding="16" 
-                       CornerRadius="12" 
+                <Frame Padding="12"
+                       CornerRadius="12"
                        BackgroundColor="{Binding ScanStatusColor, Converter={StaticResource ScanStatusBackgroundConverter}}"
                        BorderColor="{Binding ScanStatusColor}">
-                    <Grid ColumnDefinitions="36, *">
-                        <Label Grid.Column="0" 
-                               Text="{Binding ScanStatusIcon}" 
-                               FontSize="24"
+                    <Grid ColumnDefinitions="32, *">
+                        <Label Grid.Column="0"
+                               Text="{Binding ScanStatusIcon}"
+                               FontSize="22"
                                HorizontalOptions="Center"
                                VerticalOptions="Center" />
                         <VerticalStackLayout Grid.Column="1" Padding="8,0,0,0" Spacing="4">
-                            <Label Text="{Binding ScanStatusText}" 
-                                   FontSize="16" 
-                                   FontAttributes="Bold" 
-                                   TextColor="{Binding ScanStatusColor}" />
-                            <Label Text="{Binding ErrorMessage}" 
-                                   FontSize="14" 
+                            <Label Text="{Binding ScanStatusText}"
+                                   FontSize="14"
+                                   FontAttributes="Bold"
+                                   TextColor="{Binding ScanStatusColor}"
+                                   LineBreakMode="WordWrap" />
+                            <Label Text="{Binding ErrorMessage}"
+                                   FontSize="13"
                                    TextColor="Red"
-                                   IsVisible="{Binding HasError}" />
+                                   IsVisible="{Binding HasError}"
+                                   LineBreakMode="WordWrap" />
                         </VerticalStackLayout>
                     </Grid>
                 </Frame>
 
-                <!-- Режим 1: Просмотр локации -->
-                <VerticalStackLayout IsVisible="{Binding IsLocationMode}">
-                    <!-- Информация о локации -->
-                    <Frame Padding="16" CornerRadius="12" HasShadow="True" BackgroundColor="White">
-                        <Label Text="{Binding LocationInfo}" 
-                               FontSize="15" 
+                <!-- ==================================================== -->
+                <!-- НАЧАЛЬНЫЙ ЭКРАН (ПОДСКАЗКА)                          -->
+                <!-- ==================================================== -->
+                <Frame IsVisible="{Binding IsInitialMode}"
+                       Padding="16"
+                       CornerRadius="12"
+                       BackgroundColor="White"
+                       HasShadow="True">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="Отсканируйте штрихкод:"
+                               FontSize="15"
+                               FontAttributes="Bold"
+                               TextColor="#212121" />
+                        <Label Text="• Коробки — просмотр остатка, сорта, даты приёмки и перемещение на другую локацию."
+                               FontSize="13"
+                               TextColor="#555555" />
+                        <Label Text="• Локации — просмотр всех коробок на полке и проведение инвентаризации ячейки."
+                               FontSize="13"
+                               TextColor="#555555" />
+                    </VerticalStackLayout>
+                </Frame>
+
+                <!-- ==================================================== -->
+                <!-- РЕЖИМ 1: ПРОСМОТР И ПЕРЕМЕЩЕНИЕ КОРОБКИ              -->
+                <!-- ==================================================== -->
+                <VerticalStackLayout IsVisible="{Binding IsBoxMode}" Spacing="12">
+
+                    <Frame Padding="14" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                        <VerticalStackLayout Spacing="8">
+                            <Grid ColumnDefinitions="*, Auto">
+                                <Label Grid.Column="0"
+                                       Text="{Binding SelectedBox.BoxNumber, StringFormat='📦 Коробка #{0}'}"
+                                       FontSize="18"
+                                       FontAttributes="Bold"
+                                       TextColor="{StaticResource PrimaryColor}" />
+                                <Frame Grid.Column="1"
+                                       Padding="8,3"
+                                       CornerRadius="8"
+                                       BackgroundColor="#E8F5E9"
+                                       HasShadow="False">
+                                    <Label Text="{Binding SelectedBox.GradeDisplay}"
+                                           FontSize="12"
+                                           FontAttributes="Bold"
+                                           TextColor="#2E7D32" />
+                                </Frame>
+                            </Grid>
+
+                            <Label Text="{Binding SelectedBox.ProductName}"
+                                   FontSize="15"
+                                   FontAttributes="Bold"
+                                   TextColor="#212121" />
+
+                            <BoxView HeightRequest="1" Color="#EEEEEE" />
+
+                            <Grid ColumnDefinitions="*, *" RowDefinitions="Auto, Auto" RowSpacing="8">
+                                <VerticalStackLayout Grid.Row="0" Grid.Column="0">
+                                    <Label Text="Актуальный остаток" FontSize="11" TextColor="Gray" />
+                                    <Label Text="{Binding SelectedBox.CurrentQuantity, StringFormat='{0} шт.'}"
+                                           FontSize="16"
+                                           FontAttributes="Bold"
+                                           TextColor="#1565C0" />
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Row="0" Grid.Column="1">
+                                    <Label Text="Текущая локация" FontSize="11" TextColor="Gray" />
+                                    <Label Text="{Binding SelectedBoxLocationDisplay}"
+                                           FontSize="15"
+                                           FontAttributes="Bold"
+                                           TextColor="#212121" />
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2">
+                                    <Label Text="Дата поступления на склад" FontSize="11" TextColor="Gray" />
+                                    <Label Text="{Binding SelectedBox.CreatedAtDisplay}"
+                                           FontSize="14"
+                                           FontAttributes="Bold"
+                                           TextColor="#424242" />
+                                </VerticalStackLayout>
+                            </Grid>
+                        </VerticalStackLayout>
+                    </Frame>
+
+                    <!-- Кнопка запуска перемещения (пока не нажата) -->
+                    <Button Text="📍 Переместить коробку"
+                            Command="{Binding StartMoveBoxCommand}"
+                            IsVisible="{Binding IsWaitingForTargetLocation, Converter={StaticResource InvertBooleanConverter}}"
+                            Style="{StaticResource PrimaryButton}" />
+
+                    <!-- Блок выбора и подтверждения новой локации -->
+                    <VerticalStackLayout IsVisible="{Binding IsWaitingForTargetLocation}" Spacing="10">
+                        <Frame Padding="14" CornerRadius="12" BackgroundColor="#FFF8E1" BorderColor="#FFB300">
+                            <Grid ColumnDefinitions="*, Auto">
+                                <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                    <Label Text="📍 Новая локация (отсканируйте ШК)"
+                                           FontSize="12"
+                                           TextColor="#6D4C41" />
+                                    <Label Text="{Binding TargetLocation, TargetNullValue='Не отсканирована'}"
+                                           FontSize="18"
+                                           FontAttributes="Bold"
+                                           TextColor="#E65100" />
+                                </VerticalStackLayout>
+                                <Button Grid.Column="1"
+                                        Text="✏️"
+                                        Command="{Binding SetTargetLocationCommand}"
+                                        BackgroundColor="Transparent"
+                                        FontSize="20"
+                                        Padding="8,0"
+                                        VerticalOptions="Center" />
+                            </Grid>
+                        </Frame>
+
+                        <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                            <Button Grid.Column="0"
+                                    Text="↩️ Отмена"
+                                    Command="{Binding CancelMoveCommand}"
+                                    Style="{StaticResource SecondaryButton}" />
+                            <Button Grid.Column="1"
+                                    Text="✅ Переместить"
+                                    Command="{Binding MoveBoxCommand}"
+                                    IsEnabled="{Binding HasTargetLocation}"
+                                    Style="{StaticResource PrimaryButton}" />
+                        </Grid>
+                    </VerticalStackLayout>
+                </VerticalStackLayout>
+
+                <!-- ==================================================== -->
+                <!-- РЕЖИМ 2: ПРОСМОТР ЛОКАЦИИ                            -->
+                <!-- ==================================================== -->
+                <VerticalStackLayout IsVisible="{Binding IsLocationMode}" Spacing="12">
+
+                    <!-- Сводка после завершения инвентаризации (если была) -->
+                    <Frame IsVisible="{Binding HasInventorySummary}"
+                           Padding="14"
+                           CornerRadius="12"
+                           BackgroundColor="#FFF3E0"
+                           BorderColor="#FB8C00">
+                        <Label Text="{Binding InventorySummaryText}"
+                               FontSize="13"
+                               TextColor="#212121"
                                LineBreakMode="WordWrap" />
                     </Frame>
 
-                    <!-- Счетчики -->
-                    <Grid ColumnDefinitions="*, *" ColumnSpacing="12">
-                        <Frame Padding="12" CornerRadius="10" BackgroundColor="#E8F5E9">
+                    <!-- Счетчики локации -->
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                        <Frame Padding="10" CornerRadius="10" BackgroundColor="#E8F5E9">
                             <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
                                 <Label Text="📦 Коробок" TextColor="Gray" FontSize="12" />
-                                <Label Text="{Binding TotalBoxesInLocation}" 
-                                       FontSize="24" 
-                                       FontAttributes="Bold" 
+                                <Label Text="{Binding TotalBoxesInLocation}"
+                                       FontSize="22"
+                                       FontAttributes="Bold"
                                        TextColor="{StaticResource PrimaryColor}"
                                        HorizontalTextAlignment="Center" />
                             </VerticalStackLayout>
                         </Frame>
-                        <Frame Padding="12" CornerRadius="10" BackgroundColor="#E3F2FD">
+                        <Frame Padding="10" CornerRadius="10" BackgroundColor="#E3F2FD">
                             <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
-                                <Label Text="📊 Количество" TextColor="Gray" FontSize="12" />
-                                <Label Text="{Binding TotalQuantityInLocation}" 
-                                       FontSize="24" 
-                                       FontAttributes="Bold" 
+                                <Label Text="🌷 Всего штук" TextColor="Gray" FontSize="12" />
+                                <Label Text="{Binding TotalQuantityInLocation}"
+                                       FontSize="22"
+                                       FontAttributes="Bold"
                                        TextColor="#1565C0"
                                        HorizontalTextAlignment="Center" />
                             </VerticalStackLayout>
                         </Frame>
                     </Grid>
 
-                    <!-- Список коробок -->
+                    <!-- Кнопка старта инвентаризации -->
+                    <Button Text="📋 Начать инвентаризацию"
+                            Command="{Binding StartLocationInventoryCommand}"
+                            Style="{StaticResource PrimaryButton}" />
+
+                    <!-- Список коробок на локации -->
                     <Frame Padding="0" CornerRadius="12" HasShadow="True" BackgroundColor="White">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            
-                            <Frame Grid.Row="0" 
-                                Padding="16,12" 
-                                BackgroundColor="{StaticResource PrimaryColor}"
-                                CornerRadius="12,12,0,0"
-                                HasShadow="False">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Label Grid.Column="0" 
-                                        Text="📦 Коробки на локации" 
-                                        TextColor="White" 
-                                        FontSize="16" 
-                                        FontAttributes="Bold" />
-                                    <Label Grid.Column="1" 
-                                        Text="{Binding TotalBoxesInLocation, StringFormat='{0} шт.'}" 
-                                        TextColor="White" 
-                                        FontSize="14" />
+                        <Grid RowDefinitions="Auto, *">
+                            <Frame Grid.Row="0"
+                                   Padding="14,10"
+                                   BackgroundColor="{StaticResource PrimaryColor}"
+                                   CornerRadius="12,12,0,0"
+                                   HasShadow="False">
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <Label Grid.Column="0"
+                                           Text="📦 Коробки на локации"
+                                           TextColor="White"
+                                           FontSize="15"
+                                           FontAttributes="Bold" />
+                                    <Label Grid.Column="1"
+                                           Text="{Binding TotalBoxesInLocation, StringFormat='{0} кор.'}"
+                                           TextColor="White"
+                                           FontSize="14" />
                                 </Grid>
                             </Frame>
 
                             <CollectionView Grid.Row="1"
                                             ItemsSource="{Binding LocationBoxes}"
-                                            HeightRequest="250">
+                                            HeightRequest="280">
+                                <CollectionView.EmptyView>
+                                    <Label Text="На этой локации нет коробок"
+                                           Padding="16"
+                                           HorizontalTextAlignment="Center"
+                                           TextColor="Gray" />
+                                </CollectionView.EmptyView>
                                 <CollectionView.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid Padding="8,4" Margin="8,0" ColumnDefinitions="Auto, *">
-                                            <Label Grid.Column="0" 
-                                                Text="📦" 
-                                                FontSize="16"
-                                                VerticalOptions="Center" />
-                                            <VerticalStackLayout Grid.Column="1" Padding="8,0">
-                                                <Label Text="{Binding BoxNumber, StringFormat='Коробка #{0}'}" 
-                                                    FontSize="14" 
-                                                    FontAttributes="Bold" />
-                                                <Label Text="{Binding ProductName}" 
-                                                    FontSize="12" 
-                                                    TextColor="Gray" />
-                                                <HorizontalStackLayout Spacing="8">
-                                                    <Label Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}" 
-                                                        FontSize="11" 
-                                                        TextColor="Gray" />
-                                                    <Label Text="{Binding Grade}" 
-                                                        FontSize="11" 
-                                                        TextColor="Gray" />
-                                                    <Label Text="{Binding Barcode}" 
-                                                        FontSize="10" 
-                                                        TextColor="Gray"
-                                                        FontAttributes="Italic" />
-                                                </HorizontalStackLayout>
-                                            </VerticalStackLayout>
-                                        </Grid>
+                                    <DataTemplate x:DataType="models:Box">
+                                        <VerticalStackLayout Padding="12,8" Spacing="3">
+                                            <Grid ColumnDefinitions="*, Auto">
+                                                <Label Grid.Column="0"
+                                                       Text="{Binding BoxNumber, StringFormat='📦 Коробка #{0}'}"
+                                                       FontSize="14"
+                                                       FontAttributes="Bold"
+                                                       TextColor="#212121" />
+                                                <Label Grid.Column="1"
+                                                       Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}"
+                                                       FontSize="14"
+                                                       FontAttributes="Bold"
+                                                       TextColor="#1565C0" />
+                                            </Grid>
+                                            <Label Text="{Binding ProductName}"
+                                                   FontSize="13"
+                                                   TextColor="#333333"
+                                                   LineBreakMode="TailTruncation" />
+                                            <Grid ColumnDefinitions="*, Auto">
+                                                <Label Grid.Column="0"
+                                                       Text="{Binding CreatedAtDisplay, StringFormat='Приёмка: {0}'}"
+                                                       FontSize="11"
+                                                       TextColor="Gray" />
+                                                <Label Grid.Column="1"
+                                                       Text="{Binding GradeDisplay}"
+                                                       FontSize="11"
+                                                       TextColor="#2E7D32" />
+                                            </Grid>
+                                            <BoxView HeightRequest="1" Color="#F0F0F0" Margin="0,4,0,0" />
+                                        </VerticalStackLayout>
                                     </DataTemplate>
                                 </CollectionView.ItemTemplate>
                             </CollectionView>
                         </Grid>
                     </Frame>
 
-                    <!-- Кнопки -->
-                    <Grid ColumnDefinitions="*, *" ColumnSpacing="12">
-                        <Button Grid.Column="0" 
-                                Text="🔄 Обновить" 
-                                Command="{Binding RefreshLocationCommand}"
-                                Style="{StaticResource SecondaryButton}" />
-                        <Button Grid.Column="1" 
-                                Text="📷 Сканировать" 
-                                Command="{Binding ScanBarcodeCommand}"
-                                Style="{StaticResource PrimaryButton}" />
-                    </Grid>
+                    <Button Text="🔄 Обновить данные локации"
+                            Command="{Binding RefreshLocationCommand}"
+                            Style="{StaticResource SecondaryButton}" />
                 </VerticalStackLayout>
 
-                <!-- Режим 2: Перемещение коробки -->
-                <VerticalStackLayout IsVisible="{Binding IsMoveMode}">
-                    
-                    <!-- Информация о выбранной коробке -->
-                    <Frame Padding="16" CornerRadius="12" HasShadow="True" BackgroundColor="White">
-                        <Label Text="{Binding SelectedBoxInfo}" 
-                               FontSize="15" 
-                               LineBreakMode="WordWrap" />
-                    </Frame>
+                <!-- ==================================================== -->
+                <!-- РЕЖИМ 3: ПРОВЕДЕНИЕ ИНВЕНТАРИЗАЦИИ ЛОКАЦИИ           -->
+                <!-- ==================================================== -->
+                <VerticalStackLayout IsVisible="{Binding IsInventoryActive}" Spacing="12">
 
-                    <!-- Текущая и целевая локация -->
-                    <Frame Padding="16" CornerRadius="12" BackgroundColor="#FFF3E0">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <VerticalStackLayout>
-                                <Label Text="📍 Новая локация" TextColor="Gray" FontSize="12" />
-                                <Label Text="{Binding TargetLocation, FallbackValue='Не указана'}" 
-                                       FontSize="18" 
-                                       FontAttributes="Bold" 
-                                       TextColor="{Binding TargetLocation, Converter={StaticResource IsNotNullConverter}, FallbackValue='Gray'}" />
+                    <!-- Счетчики: Всего / Найдено / Не найдено -->
+                    <Grid ColumnDefinitions="*, *, *" ColumnSpacing="8">
+                        <Frame Padding="8" CornerRadius="10" BackgroundColor="#EEEEEE">
+                            <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
+                                <Label Text="Всего" TextColor="#555555" FontSize="11" HorizontalTextAlignment="Center" />
+                                <Label Text="{Binding TotalBoxesInLocation}"
+                                       FontSize="20"
+                                       FontAttributes="Bold"
+                                       TextColor="#212121"
+                                       HorizontalTextAlignment="Center" />
                             </VerticalStackLayout>
-                            <Button Grid.Column="1"
-                                    Text="✏️"
-                                    Command="{Binding SetTargetLocationCommand}"
-                                    BackgroundColor="Transparent"
-                                    TextColor="{StaticResource PrimaryColor}"
-                                    FontSize="20"
-                                    Padding="8,0" />
-                        </Grid>
-                    </Frame>
+                        </Frame>
 
-                    <!-- Кнопки -->
-                    <Grid ColumnDefinitions="*, *" ColumnSpacing="12">
-                        <Button Grid.Column="0" 
-                                Text="↩️ Отмена" 
-                                Command="{Binding CancelMoveCommand}"
-                                Style="{StaticResource SecondaryButton}" />
-                        <Button Grid.Column="1" 
-                                Text="✅ Переместить" 
-                                Command="{Binding MoveBoxCommand}"
-                                IsEnabled="{Binding TargetLocation, Converter={StaticResource IsNotNullConverter}}"
-                                Style="{StaticResource PrimaryButton}" />
+                        <Frame Padding="8" CornerRadius="10" BackgroundColor="#E8F5E9">
+                            <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
+                                <Label Text="Найдено" TextColor="#2E7D32" FontSize="11" HorizontalTextAlignment="Center" />
+                                <Label Text="{Binding FoundCount}"
+                                       FontSize="20"
+                                       FontAttributes="Bold"
+                                       TextColor="#2E7D32"
+                                       HorizontalTextAlignment="Center" />
+                            </VerticalStackLayout>
+                        </Frame>
+
+                        <Frame Padding="8" CornerRadius="10" BackgroundColor="#FFEBEE">
+                            <VerticalStackLayout Spacing="2" HorizontalOptions="Center">
+                                <Label Text="Не найдено" TextColor="#C62828" FontSize="11" HorizontalTextAlignment="Center" />
+                                <Label Text="{Binding MissingCount}"
+                                       FontSize="20"
+                                       FontAttributes="Bold"
+                                       TextColor="#C62828"
+                                       HorizontalTextAlignment="Center" />
+                            </VerticalStackLayout>
+                        </Frame>
                     </Grid>
 
+                    <!-- Выпадающий список 1: Неотсканированные коробки -->
+                    <Frame Padding="0" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                        <VerticalStackLayout>
+                            <Grid Padding="14,10" BackgroundColor="#FFEBEE" ColumnDefinitions="*, Auto, Auto">
+                                <Grid.GestureRecognizers>
+                                    <TapGestureRecognizer Command="{Binding ToggleMissingListCommand}" />
+                                </Grid.GestureRecognizers>
+                                <Label Grid.Column="0"
+                                       Text="⏳ Неотсканированные"
+                                       FontSize="15"
+                                       FontAttributes="Bold"
+                                       TextColor="#C62828" />
+                                <Label Grid.Column="1"
+                                       Text="{Binding MissingCount, StringFormat='{0} кор.'}"
+                                       FontSize="14"
+                                       FontAttributes="Bold"
+                                       TextColor="#C62828"
+                                       Margin="0,0,8,0" />
+                                <Label Grid.Column="2"
+                                       Text="{Binding IsMissingListExpanded, Converter={StaticResource ExpandIconConverter}}"
+                                       FontSize="14"
+                                       TextColor="#C62828" />
+                            </Grid>
+
+                            <CollectionView ItemsSource="{Binding MissingBoxes}"
+                                            IsVisible="{Binding IsMissingListExpanded}"
+                                            HeightRequest="200">
+                                <CollectionView.EmptyView>
+                                    <Label Text="🎉 Все коробки найдены!"
+                                           Padding="14"
+                                           HorizontalTextAlignment="Center"
+                                           TextColor="#2E7D32"
+                                           FontAttributes="Bold" />
+                                </CollectionView.EmptyView>
+                                <CollectionView.ItemTemplate>
+                                    <DataTemplate x:DataType="models:Box">
+                                        <VerticalStackLayout Padding="12,6" Spacing="2">
+                                            <Grid ColumnDefinitions="*, Auto">
+                                                <Label Grid.Column="0"
+                                                       Text="{Binding BoxNumber, StringFormat='📦 Коробка #{0}'}"
+                                                       FontSize="14"
+                                                       FontAttributes="Bold"
+                                                       TextColor="#212121" />
+                                                <Label Grid.Column="1"
+                                                       Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}"
+                                                       FontSize="13"
+                                                       FontAttributes="Bold"
+                                                       TextColor="#C62828" />
+                                            </Grid>
+                                            <Label Text="{Binding ProductName}"
+                                                   FontSize="12"
+                                                   TextColor="#424242"
+                                                   LineBreakMode="TailTruncation" />
+                                            <Label Text="{Binding CreatedAtDisplay, StringFormat='Приёмка: {0}'}"
+                                                   FontSize="11"
+                                                   TextColor="Gray" />
+                                            <BoxView HeightRequest="1" Color="#F5F5F5" Margin="0,4,0,0" />
+                                        </VerticalStackLayout>
+                                    </DataTemplate>
+                                </CollectionView.ItemTemplate>
+                            </CollectionView>
+                        </VerticalStackLayout>
+                    </Frame>
+
+                    <!-- Выпадающий список 2: Отсканированные коробки -->
+                    <Frame Padding="0" CornerRadius="12" HasShadow="True" BackgroundColor="White">
+                        <VerticalStackLayout>
+                            <Grid Padding="14,10" BackgroundColor="#E8F5E9" ColumnDefinitions="*, Auto, Auto">
+                                <Grid.GestureRecognizers>
+                                    <TapGestureRecognizer Command="{Binding ToggleFoundListCommand}" />
+                                </Grid.GestureRecognizers>
+                                <Label Grid.Column="0"
+                                       Text="✅ Отсканированные"
+                                       FontSize="15"
+                                       FontAttributes="Bold"
+                                       TextColor="#2E7D32" />
+                                <Label Grid.Column="1"
+                                       Text="{Binding FoundCount, StringFormat='{0} кор.'}"
+                                       FontSize="14"
+                                       FontAttributes="Bold"
+                                       TextColor="#2E7D32"
+                                       Margin="0,0,8,0" />
+                                <Label Grid.Column="2"
+                                       Text="{Binding IsFoundListExpanded, Converter={StaticResource ExpandIconConverter}}"
+                                       FontSize="14"
+                                       TextColor="#2E7D32" />
+                            </Grid>
+
+                            <CollectionView ItemsSource="{Binding FoundBoxes}"
+                                            IsVisible="{Binding IsFoundListExpanded}"
+                                            HeightRequest="200">
+                                <CollectionView.EmptyView>
+                                    <Label Text="Пока ни одной коробки не отсканировано"
+                                           Padding="14"
+                                           HorizontalTextAlignment="Center"
+                                           TextColor="Gray" />
+                                </CollectionView.EmptyView>
+                                <CollectionView.ItemTemplate>
+                                    <DataTemplate x:DataType="models:Box">
+                                        <VerticalStackLayout Padding="12,6" Spacing="2">
+                                            <Grid ColumnDefinitions="*, Auto">
+                                                <Label Grid.Column="0"
+                                                       Text="{Binding BoxNumber, StringFormat='✅ Коробка #{0}'}"
+                                                       FontSize="14"
+                                                       FontAttributes="Bold"
+                                                       TextColor="#2E7D32" />
+                                                <Label Grid.Column="1"
+                                                       Text="{Binding CurrentQuantity, StringFormat='{0} шт.'}"
+                                                       FontSize="13"
+                                                       FontAttributes="Bold"
+                                                       TextColor="#2E7D32" />
+                                            </Grid>
+                                            <Label Text="{Binding ProductName}"
+                                                   FontSize="12"
+                                                   TextColor="#424242"
+                                                   LineBreakMode="TailTruncation" />
+                                            <Label Text="{Binding CreatedAtDisplay, StringFormat='Приёмка: {0}'}"
+                                                   FontSize="11"
+                                                   TextColor="Gray" />
+                                            <BoxView HeightRequest="1" Color="#F5F5F5" Margin="0,4,0,0" />
+                                        </VerticalStackLayout>
+                                    </DataTemplate>
+                                </CollectionView.ItemTemplate>
+                            </CollectionView>
+                        </VerticalStackLayout>
+                    </Frame>
+
+                    <!-- Кнопки завершения / отмены проверки -->
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                        <Button Grid.Column="0"
+                                Text="↩️ Отмена"
+                                Command="{Binding CancelLocationInventoryCommand}"
+                                Style="{StaticResource SecondaryButton}" />
+                        <Button Grid.Column="1"
+                                Text="✅ Завершить"
+                                Command="{Binding FinishLocationInventoryCommand}"
+                                Style="{StaticResource PrimaryButton}" />
+                    </Grid>
                 </VerticalStackLayout>
 
-                <ActivityIndicator IsRunning="{Binding IsLoading}" 
-                                   Color="{StaticResource PrimaryColor}" 
+                <ActivityIndicator IsRunning="{Binding IsLoading}"
+                                   Color="{StaticResource PrimaryColor}"
                                    HorizontalOptions="Center" />
 
             </VerticalStackLayout>

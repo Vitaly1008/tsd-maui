@@ -107,8 +107,18 @@ public class SyncQueueService : IDisposable
                 .OrderBy(o => o.created_at)
                 .ToList();
 
+            var moves = operations
+                .Where(o => o.operation_type == "Move")
+                .OrderBy(o => o.created_at)
+                .ToList();
+
             var shipping = operations
                 .Where(o => o.operation_type == "Shipping")
+                .OrderBy(o => o.created_at)
+                .ToList();
+
+            var inventoryMissing = operations
+                .Where(o => o.operation_type == "InventoryMissing")
                 .OrderBy(o => o.created_at)
                 .ToList();
 
@@ -117,9 +127,13 @@ public class SyncQueueService : IDisposable
                 .OrderBy(o => o.created_at)
                 .ToList();
 
-            var ordered = receiving.Concat(shipping).ToList();
+            var ordered = receiving
+                .Concat(moves)
+                .Concat(shipping)
+                .Concat(inventoryMissing)
+                .ToList();
 
-            Logger.Info($"📋 Порядок отправки: Receiving={receiving.Count}, Shipping={shipping.Count}, Orders={orderShipments.Count}");
+            Logger.Info($"📋 Порядок отправки: Receiving={receiving.Count}, Move={moves.Count}, Shipping={shipping.Count}, InventoryMissing={inventoryMissing.Count}, Orders={orderShipments.Count}");
             foreach (var o in ordered)
                 Logger.Info($"   → {o.transaction_id}: {o.operation_type}, created_at={o.created_at}");
 

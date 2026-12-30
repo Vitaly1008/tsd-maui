@@ -127,11 +127,29 @@ public partial class HomePage : BasePage
         }
     }
 
-    // Переход на страницу инвентаризации (заглушка)
+    // Переход на страницу инвентаризации
     private async void OnNavigateToInventory(object? sender, EventArgs e)
     {
-        #warning Инвентаризация в разработке, раздел временно недоступен
-        await DisplayAlertAsync("Временно не доступно", "Инвентаризация находится в разработке", "OK");
+        if (!await EnsureBarcodeService()) return;
+
+        try
+        {
+            var barcodeService = GetBarcodeService();
+            var viewModel = _serviceProvider.GetService<InventoryViewModel>();
+
+            if (barcodeService == null || viewModel == null)
+            {
+                await DisplayAlertAsync("Ошибка", "Не удалось создать страницу инвентаризации", "OK");
+                return;
+            }
+
+            var inventoryPage = new InventoryPage(barcodeService, viewModel);
+            await Navigation.PushAsync(inventoryPage);
+        }
+        catch (Exception ex)
+        {
+            await DisplayAlertAsync("Ошибка", $"Не удалось открыть инвентаризацию: {ex.Message}", "OK");
+        }
     }
 
     // Переход на страницу ожидающих транзакций

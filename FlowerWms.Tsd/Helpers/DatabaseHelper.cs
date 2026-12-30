@@ -230,10 +230,11 @@ public class DatabaseHelper
         {
             var db = await GetDatabaseAsync();
             var boxes = await db.Table<BoxCache>()
-                .Where(b => b.location_code == locationCode && b.status == BoxStatus.Active)
+                .Where(b => b.location_code == locationCode
+                         && (b.status == BoxStatus.Active || b.status == BoxStatus.Reserved))
                 .ToListAsync();
             
-            System.Diagnostics.Debug.WriteLine($"📦 Найдено {boxes.Count} активных коробок в локации {locationCode}");
+            System.Diagnostics.Debug.WriteLine($"📦 Найдено {boxes.Count} коробок (Active/Reserved) в локации {locationCode}");
             return boxes;
         }
         catch (Exception ex)
